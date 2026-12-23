@@ -87,6 +87,10 @@ public sealed class MpvOverlayWindow : Wpf.Window
     private readonly WpfPrimitives.Popup _switchPopup;
     private readonly WpfControls.TextBlock _switchStatusText;
     private readonly WpfControls.StackPanel _switchListPanel;
+    private DateTime _lastMoreClosedAt = DateTime.MinValue;
+    private DateTime _lastSwitchClosedAt = DateTime.MinValue;
+    private DateTime _lastListClosedAt = DateTime.MinValue;
+    private string _lastClosedListTag = "";
 
     private readonly WpfControls.Grid _miniBarGrid;
     private readonly WpfControls.Border _miniBufBar;
@@ -602,7 +606,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
                 Child = listScroll
             }
         };
-        _listPopup.Closed += (_, _) => { _openListTag = ""; BumpHud(); };
+        _listPopup.Closed += (_, _) => { _lastClosedListTag = _openListTag; _lastListClosedAt = DateTime.UtcNow; _openListTag = ""; BumpHud(); };
 
         _morePanel = new WpfControls.StackPanel { Width = 304 };
         var moreScroll = new WpfControls.ScrollViewer
@@ -630,15 +634,48 @@ public sealed class MpvOverlayWindow : Wpf.Window
                 Child = moreScroll
             }
         };
-        _morePopup.Closed += (_, _) => BumpHud();
+        _morePopup.Closed += (_, _) => { _lastMoreClosedAt = DateTime.UtcNow; BumpHud(); };
 
         _switchStatusText = new WpfControls.TextBlock
         {
             Text = "正在搜索其他启用内容源...",
             Foreground = TextMutedBrush,
             FontSize = 12,
-            Margin = new Wpf.Thickness(4, 2, 4, 8)
+            VerticalAlignment = Wpf.VerticalAlignment.Center,
+            TextTrimming = Wpf.TextTrimming.CharacterEllipsis
         };
+        var switchRefreshBtn = new WpfControls.Button
+        {
+            Content = new WpfControls.TextBlock
+            {
+                Text = "刷新",
+                FontSize = 11.5,
+                Foreground = TextPrimaryBrush
+            },
+            Background = SecBgBrush,
+            BorderThickness = new Wpf.Thickness(0),
+            Height = 24,
+            Padding = new Wpf.Thickness(10, 0, 10, 0),
+            Margin = new Wpf.Thickness(8, 0, 0, 0),
+            FocusVisualStyle = null,
+            Cursor = WpfInput.Cursors.Hand,
+            Template = BuildRoundTemplate(8, PillHoverBrush)
+        };
+        switchRefreshBtn.Click += (_, _) =>
+        {
+            _switchStatusText.Text = "正在重新搜索可用内容源...";
+            _switchListPanel.Children.Clear();
+            _onAction("refreshSwitchSource", null);
+        };
+        var switchHeader = new WpfControls.DockPanel
+        {
+            Margin = new Wpf.Thickness(4, 2, 4, 8),
+            LastChildFill = true
+        };
+        WpfControls.DockPanel.SetDock(switchRefreshBtn, WpfControls.Dock.Right);
+        switchHeader.Children.Add(switchRefreshBtn);
+        switchHeader.Children.Add(_switchStatusText);
+
         _switchListPanel = new WpfControls.StackPanel { Width = 304 };
         var switchScroll = new WpfControls.ScrollViewer
         {
@@ -648,7 +685,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Content = _switchListPanel
         };
         var switchContainer = new WpfControls.StackPanel();
-        switchContainer.Children.Add(_switchStatusText);
+        switchContainer.Children.Add(switchHeader);
         switchContainer.Children.Add(switchScroll);
         _switchPopup = new WpfPrimitives.Popup
         {
@@ -668,7 +705,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
                 Child = switchContainer
             }
         };
-        _switchPopup.Closed += (_, _) => BumpHud();
+        _switchPopup.Closed += (_, _) => { _lastSwitchClosedAt = DateTime.UtcNow; BumpHud(); };
 
         // 5. Bottom 2px mini progress bar when HUD is hidden
         _miniBarGrid = new WpfControls.Grid
@@ -939,6 +976,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             _listPopup.IsOpen = false;
             return;
         }
+        if (_lastClosedListTag == tag && (DateTime.UtcNow - _lastListClosedAt).TotalMilliseconds < 250) return;
         _morePopup.IsOpen = false;
         _switchPopup.IsOpen = false;
         _listPanel.Children.Clear();
@@ -1036,6 +1074,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         _listPopup.IsOpen = false;
         _switchPopup.IsOpen = false;
         if (_morePopup.IsOpen) { _morePopup.IsOpen = false; return; }
+        if ((DateTime.UtcNow - _lastMoreClosedAt).TotalMilliseconds < 250) return;
         RebuildMoreMenu();
         _morePopup.IsOpen = true;
         _hudTimer.Stop();
@@ -1046,8 +1085,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         _listPopup.IsOpen = false;
         _morePopup.IsOpen = false;
         if (_switchPopup.IsOpen) { _switchPopup.IsOpen = false; return; }
-        _switchStatusText.Text = "正在搜索其他启用内容源...";
-        _switchListPanel.Children.Clear();
+        if ((DateTime.UtcNow - _lastSwitchClosedAt).TotalMilliseconds < 250) return;
         _switchPopup.IsOpen = true;
         _hudTimer.Stop();
         _onAction("openSwitchSource", null);

@@ -16,6 +16,7 @@ public sealed class LocalMediaProxy : IDisposable
     private readonly HttpClient _http;
     private readonly CancellationTokenSource _cts = new();
     private readonly ConcurrentDictionary<string, (string Manifest, string BaseUrl, string? HeadersB64)> _memoryHls = new();
+    private readonly string _iconCacheDir;
     private string? _proxyUrl;
     private DateTime _proxyCheckedAt = DateTime.MinValue;
 
@@ -25,6 +26,8 @@ public sealed class LocalMediaProxy : IDisposable
     public LocalMediaProxy(StoragePaths paths)
     {
         _paths = paths;
+        _iconCacheDir = Path.Combine(_paths.DataRoot, "icon-cache");
+        Directory.CreateDirectory(_iconCacheDir);
         Port = FindFreePort();
         _listener.Prefixes.Add($"{BaseUrl}/");
 
@@ -362,6 +365,37 @@ public sealed class LocalMediaProxy : IDisposable
         }
 
         var headersJson = query["headers"];
+        var isIconCache = string.Equals(query["cache"], "icon", StringComparison.OrdinalIgnoreCase);
+        string? iconBinPath = null;
+        string? iconMetaPath = null;
+        if (isIconCache)
+        {
+            var cacheKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{targetUrl}|{headersJson ?? ""}"))).Substring(0, 32).ToLowerInvariant();
+            iconBinPath = Path.Combine(_iconCacheDir, cacheKey + ".bin");
+            iconMetaPath = Path.Combine(_iconCacheDir, cacheKey + ".meta");
+            if (File.Exists(iconBinPath))
+            {
+                try
+                {
+                    var fi = new FileInfo(iconBinPath);
+                    if (fi.Length > 0)
+                    {
+                        var cachedBytes = await File.ReadAllBytesAsync(iconBinPath).ConfigureAwait(false);
+                        var ct = File.Exists(iconMetaPath)
+                            ? (await File.ReadAllTextAsync(iconMetaPath).ConfigureAwait(false)).Trim()
+                            : "image/png";
+                        res.StatusCode = 200;
+                        res.ContentType = string.IsNullOrWhiteSpace(ct) ? "image/png" : ct;
+                        res.Headers["Cache-Control"] = "public, max-age=2592000, immutable";
+                        res.ContentLength64 = cachedBytes.Length;
+                        await res.OutputStream.WriteAsync(cachedBytes).ConfigureAwait(false);
+                        res.Close();
+                        return;
+                    }
+                }
+                catch { }
+            }
+        }
         HttpRequestMessage BuildMsg()
         {
             var m = new HttpRequestMessage(HttpMethod.Get, targetUrl);
@@ -451,6 +485,29 @@ public sealed class LocalMediaProxy : IDisposable
                 res.ContentType = "application/vnd.apple.mpegurl; charset=utf-8";
                 res.ContentLength64 = buf.Length;
                 await res.OutputStream.WriteAsync(buf).ConfigureAwait(false);
+                res.Close();
+                return;
+            }
+
+            if (isIconCache && upstream.IsSuccessStatusCode &&
+                !contentType.Contains("mpegurl", StringComparison.OrdinalIgnoreCase) &&
+                !targetUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase))
+            {
+                var bytes = await upstream.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                if (bytes.Length > 0 && bytes.Length <= 2 * 1024 * 1024 &&
+                    !contentType.Contains("text/html", StringComparison.OrdinalIgnoreCase) &&
+                    iconBinPath != null && iconMetaPath != null)
+                {
+                    try
+                    {
+                        await File.WriteAllBytesAsync(iconBinPath, bytes).ConfigureAwait(false);
+                        await File.WriteAllTextAsync(iconMetaPath, string.IsNullOrWhiteSpace(res.ContentType) ? "image/png" : res.ContentType).ConfigureAwait(false);
+                    }
+                    catch { }
+                }
+                res.Headers["Cache-Control"] = "public, max-age=2592000, immutable";
+                res.ContentLength64 = bytes.Length;
+                await res.OutputStream.WriteAsync(bytes).ConfigureAwait(false);
                 res.Close();
                 return;
             }

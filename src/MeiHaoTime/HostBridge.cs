@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -45,6 +46,35 @@ public sealed class HostBridge : IDisposable
         public long TotalBytes { get; set; }
         public string? Error { get; set; }
         public CancellationTokenSource Cts { get; set; } = new();
+    }
+
+    private const int WM_NCLBUTTONDOWN = 0x00A1;
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    private bool StartWindowResize(string dir)
+    {
+        if (_form.WindowState != FormWindowState.Normal) return false;
+        int ht = dir switch
+        {
+            "left" => 10,
+            "right" => 11,
+            "top" => 12,
+            "top-left" => 13,
+            "top-right" => 14,
+            "bottom" => 15,
+            "bottom-left" => 16,
+            "bottom-right" => 17,
+            _ => 0
+        };
+        if (ht == 0) return false;
+        ReleaseCapture();
+        SendMessage(_form.Handle, WM_NCLBUTTONDOWN, (IntPtr)ht, IntPtr.Zero);
+        return true;
     }
 
     public HostBridge(Form form, WebView2 webView, StoragePaths paths, LocalMediaProxy proxy, MpvHost mpv, Panel mpvPanel)
@@ -159,6 +189,7 @@ public sealed class HostBridge : IDisposable
                 return _form.WindowState == FormWindowState.Maximized;
             }),
             "window.close" => OnUi(() => { _form.Close(); return true; }),
+            "window.startResize" => OnUi(() => StartWindowResize(payload.TryGetProperty("dir", out var dEl) ? (dEl.GetString() ?? "") : "")),
             "window.fullscreen" => OnUi(() => ToggleFullscreen()),
             "window.setTopMost" => OnUi(() => { _form.TopMost = payload.TryGetProperty("topMost", out var tm) && tm.GetBoolean(); return _form.TopMost; }),
             "window.getState" => OnUi(() =>

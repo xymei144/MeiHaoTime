@@ -1,4 +1,4 @@
-import { state, clearRoutes, pushRoute, saveSettings, notify, switchSpace } from '../core/state.js';
+import { state, clearRoutes, pushRoute, saveSettings, notify, switchSpace, getSourceSortPref, setSourceSortPref, togglePinSource, isSourcePinned, isSourceAbnormal, sortSourcesList } from '../core/state.js';
 import { getAllHomeSources } from '../core/source-runtime.js';
 import { openSourceSheet, openFolderManagerModal, renderSourceIconHtml, renderFolderIconHtml } from '../views/source-sheet.js';
 import { setFavSegment } from '../views/favorites.js';
@@ -61,19 +61,25 @@ export function renderBottomNav() {
     ? 'search'
     : (state.tab === 'favorites' ? (state.favSegment || 'favorites') : state.tab);
 
-  const renderSrcBtn = (s) => `
-    <button class="pc-sb-item ${state.settings.homeSourceId === s.id && activeNav === 'discover' ? 'is-active' : ''}" data-sb-src="${escapeHtml(s.id)}" title="${escapeHtml(s.name)}">
-      ${renderSourceIconHtml(s, 18)}
-      <span>${escapeHtml(s.name)}</span>
-    </button>
-  `;
+  const renderSrcBtn = (s) => {
+    const pinned = isSourcePinned(s.id);
+    const abnormal = isSourceAbnormal(s);
+    return `
+      <button class="pc-sb-item ${state.settings.homeSourceId === s.id && activeNav === 'discover' ? 'is-active' : ''}" data-sb-src="${escapeHtml(s.id)}" title="${escapeHtml(s.name)}" style="${abnormal ? 'opacity:0.55;' : ''}">
+        ${renderSourceIconHtml(s, 18)}
+        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(s.name)}</span>
+        ${pinned ? `<span style="font-size:10px;opacity:0.85;flex:0 0 auto;" title="固定置顶">📌</span>` : ''}
+      </button>
+    `;
+  };
 
   const foldersHtml = folders.map(f => {
-    const items = (f.sourceIds || []).map(id => {
+    const rawItems = (f.sourceIds || []).map(id => {
       const s = byId.get(id);
       if (s) assignedIds.add(id);
       return s;
     }).filter(Boolean);
+    const items = sortSourcesList(rawItems, `fld:${f.id}`, f.sourceIds);
     return `
       <div class="pc-sb-folder">
         <button class="pc-sb-folder-head ${f.collapsed ? 'is-collapsed' : ''}" data-folder-toggle="${escapeHtml(f.id)}" data-folder-ctx="${escapeHtml(f.id)}" title="${escapeHtml(f.name)} (${items.length})">
@@ -87,7 +93,7 @@ export function renderBottomNav() {
     `;
   }).join('');
 
-  const unassignedSources = allSources.filter(s => !assignedIds.has(s.id));
+  const unassignedSources = sortSourcesList(allSources.filter(s => !assignedIds.has(s.id)), 'all', state.settings.allSourceOrder);
   const unassignedHtml = unassignedSources.map(renderSrcBtn).join('');
 
   const navItems = [
@@ -117,6 +123,13 @@ export function renderBottomNav() {
              </button>`}
       </div>
 
+      ${state.space === 'second' && !sidebarCollapsed ? `
+        <button class="pc-sb-space-badge" id="sb-exit-second-space" title="点击返回第一空间">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>第二空间 · 返回</span>
+        </button>
+      ` : ''}
+
       <div class="pc-sb-group">
         ${navItems.map(n => `
           <button class="pc-sb-item ${activeNav === n.id ? 'is-active' : ''}" data-sb-nav="${n.id}" title="${n.label}">
@@ -129,9 +142,14 @@ export function renderBottomNav() {
       <div class="pc-sb-divider"></div>
       <div class="pc-sb-section-head">
         <span class="pc-sb-section-label">内容源 (${allSources.length})</span>
-        <button class="pc-sb-section-add" id="sb-manage-folders" title="自定义分类收纳" aria-label="自定义分类收纳">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        </button>
+        <div style="display:flex;align-items:center;gap:2px;">
+          <button class="pc-sb-section-add" id="sb-quick-sort" title="快捷排序 / 异常源置底" aria-label="快捷排序">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
+          </button>
+          <button class="pc-sb-section-add" id="sb-manage-folders" title="自定义分类收纳" aria-label="自定义分类收纳">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+        </div>
       </div>
       <div class="pc-sb-sources-scroll">
         ${foldersHtml}
@@ -151,6 +169,12 @@ export function renderBottomNav() {
       </div>
     </aside>
   `;
+
+  host.querySelector('#sb-exit-second-space')?.addEventListener('click', async () => {
+    invalidateDiscoverCache();
+    await switchSpace('primary');
+    showToast('已返回第一空间');
+  });
 
   const newScroll = host.querySelector('.pc-sb-sources-scroll');
   if (newScroll) {
@@ -174,6 +198,41 @@ export function renderBottomNav() {
   });
   host.querySelector('#sb-all-sources')?.addEventListener('click', openSourceSheet);
   host.querySelector('#sb-manage-folders')?.addEventListener('click', () => openFolderManagerModal());
+  host.querySelector('#sb-quick-sort')?.addEventListener('click', (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const curPref = getSourceSortPref('all');
+    const applySidebarSort = async (patch) => {
+      const nextPref = { ...curPref, ...patch };
+      const nextAll = { ...(state.settings.sourceSortPrefs || {}), all: nextPref };
+      (state.settings.sourceFolders || []).forEach(f => { nextAll[`fld:${f.id}`] = { ...nextPref }; });
+      await saveSettings({ sourceSortPrefs: nextAll });
+    };
+    const modes = [
+      ['latency', '按延迟（低→高）'],
+      ['name', '按名称（A-Z）'],
+      ['imported', '按导入时间（新→旧）']
+    ];
+    const items = modes.map(([m, label]) => ({
+      label: `${curPref.mode === m ? '✓ ' : ''}${label}`,
+      onClick: async () => {
+        const nextMode = curPref.mode === m ? 'manual' : m;
+        await applySidebarSort({ mode: nextMode });
+        showToast(nextMode === 'manual' ? '侧边栏已恢复自定义顺序' : `侧边栏已按${label}排序`);
+      }
+    }));
+    items.push({
+      label: `${curPref.abnormalBottom ? '✓ ' : ''}异常源自动置底`,
+      onClick: async () => {
+        await applySidebarSort({ abnormalBottom: !curPref.abnormalBottom });
+        showToast(!curPref.abnormalBottom ? '已开启异常源置底' : '已关闭异常源置底');
+      }
+    });
+    items.push({
+      label: '打开「全部源」排序面板...',
+      onClick: () => openFolderManagerModal('__all__')
+    });
+    showSidebarCtxMenu(rect.left, rect.bottom + 4, items);
+  });
 
   host.querySelectorAll('[data-folder-toggle]').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -217,18 +276,40 @@ export function renderBottomNav() {
       const sid = btn.dataset.sbSrc;
       const curFolders = Array.isArray(state.settings.sourceFolders) ? state.settings.sourceFolders : [];
       const inFolder = curFolders.find(f => (f.sourceIds || []).includes(sid));
-      const items = curFolders.map(f => ({
-        label: `${inFolder?.id === f.id ? '✓ ' : ''}移至「${f.name}」`,
-        onClick: async () => {
-          const next = curFolders.map(x => {
-            const cleaned = (x.sourceIds || []).filter(id => id !== sid);
-            return x.id === f.id ? { ...x, collapsed: false, sourceIds: [...cleaned, sid] } : { ...x, sourceIds: cleaned };
-          });
-          await saveSettings({ sourceFolders: next });
-          showToast(`已移至「${f.name}」`);
-        }
-      }));
+      const items = [
+        {
+          label: isSourcePinned(sid) ? '取消固定置顶' : '📌 固定置顶（全局优先）',
+          onClick: async () => {
+            const nowPinned = await togglePinSource(sid);
+            showToast(nowPinned ? '已固定置顶' : '已取消置顶');
+          }
+        },
+        ...curFolders.map(f => ({
+          label: `${inFolder?.id === f.id ? '✓ ' : ''}移至「${f.name}」`,
+          onClick: async () => {
+            const next = curFolders.map(x => {
+              const cleaned = (x.sourceIds || []).filter(id => id !== sid);
+              return x.id === f.id ? { ...x, collapsed: false, sourceIds: [...cleaned, sid] } : { ...x, sourceIds: cleaned };
+            });
+            await saveSettings({ sourceFolders: next });
+            showToast(`已移至「${f.name}」`);
+          }
+        }))
+      ];
       if (inFolder) {
+        const curIdx = (inFolder.sourceIds || []).indexOf(sid);
+        if (curIdx > 0) {
+          items.unshift({
+            label: `在「${inFolder.name}」中置顶`,
+            onClick: async () => {
+              const next = curFolders.map(x => x.id === inFolder.id
+                ? { ...x, sourceIds: [sid, ...(x.sourceIds || []).filter(id => id !== sid)] }
+                : x);
+              await saveSettings({ sourceFolders: next });
+              showToast('已置顶到分类首位');
+            }
+          });
+        }
         items.push({
           label: '移出分类（放回未分类）',
           onClick: async () => {

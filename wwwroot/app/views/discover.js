@@ -220,21 +220,26 @@ function renderHeroInner(data, heroIndex) {
 
   if (data?.heroType === 'backdrop') {
     return `
-      <section class="hero-backdrop-wrap" id="hero-open-btn">
-        ${hero.backdrop ? `<img class="hero-backdrop-img" src="${escapeAttr(hero.backdrop)}" data-orig-src="${escapeAttr(hero.backdrop)}" referrerpolicy="no-referrer" alt="" onerror="window.__wbImgError && window.__wbImgError(this)" />` : ''}
-        <div class="hero-backdrop-fade"></div>
-        <div class="hero-content">
-          ${hero.logoUrl
-            ? `<img class="hero-logo-img" src="${escapeAttr(hero.logoUrl)}" alt="${escapeAttr(hero.title)}" />`
-            : `<div class="hero-title-text">${escapeHtml(hero.title)}</div>`}
-          <div class="hero-meta-row">
-            ${hero.rating ? `<span class="rating-pill">★ ${escapeHtml(hero.rating)}</span>` : ''}
-            <span>${escapeHtml([hero.year, hero.genres?.join(' / ')].filter(Boolean).join(' · '))}</span>
+      <section class="hero-immersive-stage" id="hero-open-btn">
+        ${hero.backdrop ? `<div class="hero-ambient-bleed" style="background-image:url('${escapeAttr(hero.backdrop)}')"></div>` : ''}
+        <div class="hero-backdrop-wrap">
+          ${hero.backdrop ? `<img class="hero-backdrop-img" src="${escapeAttr(hero.backdrop)}" data-orig-src="${escapeAttr(hero.backdrop)}" referrerpolicy="no-referrer" alt="" draggable="false" onerror="window.__wbImgError && window.__wbImgError(this)" />` : ''}
+          <div class="hero-backdrop-fade"></div>
+          <div class="hero-content">
+            ${hero.logoUrl
+              ? `<img class="hero-logo-img" src="${escapeAttr(hero.logoUrl)}" alt="${escapeAttr(hero.title)}" draggable="false" />`
+              : `<div class="hero-title-text">${escapeHtml(hero.title)}</div>`}
+            <div class="hero-meta-row">
+              ${hero.rating ? `<span class="rating-pill">★ ${escapeHtml(hero.rating)}</span>` : ''}
+              <span>${escapeHtml([hero.year, hero.genres?.join(' / ')].filter(Boolean).join(' · '))}</span>
+            </div>
+            ${hero.overview ? `<div class="hero-overview">${escapeHtml(hero.overview)}</div>` : ''}
           </div>
-          ${hero.overview ? `<div class="hero-overview">${escapeHtml(hero.overview)}</div>` : ''}
-          <div class="hero-dots" id="hero-dots">
-            ${heroItems.map((_, i) => `<span class="hero-dot ${i === heroIndex ? 'is-active' : ''}" data-dot="${i}"></span>`).join('')}
-          </div>
+          ${heroItems.length > 1 ? `
+            <div class="hero-dots" id="hero-dots">
+              ${heroItems.map((_, i) => `<span class="hero-dot ${i === heroIndex ? 'is-active' : ''}" data-dot="${i}"></span>`).join('')}
+            </div>
+          ` : ''}
         </div>
       </section>
     `;
@@ -248,12 +253,12 @@ function renderHeroInner(data, heroIndex) {
         <div class="hero-fanned-bg" style="background-image:url('${escapeAttr(hero.poster)}')"></div>
         <div class="hero-fanned-fade"></div>
         <div class="hero-fanned-stage" id="hero-open-btn">
-          ${prev && heroItems.length > 1 ? `<div class="fanned-card is-prev"><img src="${escapeAttr(prev.poster)}" data-orig-src="${escapeAttr(prev.poster)}" referrerpolicy="no-referrer" alt="" onerror="window.__wbImgError && window.__wbImgError(this)" /></div>` : ''}
+          ${prev && heroItems.length > 1 ? `<div class="fanned-card is-prev"><img src="${escapeAttr(prev.poster)}" data-orig-src="${escapeAttr(prev.poster)}" referrerpolicy="no-referrer" alt="" draggable="false" onerror="window.__wbImgError && window.__wbImgError(this)" /></div>` : ''}
           <div class="fanned-card is-center">
-            <img src="${escapeAttr(hero.poster)}" data-orig-src="${escapeAttr(hero.poster)}" referrerpolicy="no-referrer" alt="" onerror="window.__wbImgError && window.__wbImgError(this)" />
+            <img src="${escapeAttr(hero.poster)}" data-orig-src="${escapeAttr(hero.poster)}" referrerpolicy="no-referrer" alt="" draggable="false" onerror="window.__wbImgError && window.__wbImgError(this)" />
             ${hero.rating ? `<span class="poster-rating">★ ${escapeHtml(hero.rating)}</span>` : ''}
           </div>
-          ${next && heroItems.length > 2 ? `<div class="fanned-card is-next"><img src="${escapeAttr(next.poster)}" data-orig-src="${escapeAttr(next.poster)}" referrerpolicy="no-referrer" alt="" onerror="window.__wbImgError && window.__wbImgError(this)" /></div>` : ''}
+          ${next && heroItems.length > 2 ? `<div class="fanned-card is-next"><img src="${escapeAttr(next.poster)}" data-orig-src="${escapeAttr(next.poster)}" referrerpolicy="no-referrer" alt="" draggable="false" onerror="window.__wbImgError && window.__wbImgError(this)" /></div>` : ''}
         </div>
         <div class="hero-content" style="margin-top:12px;">
           <div style="font-size:18px;font-weight:700;">${escapeHtml(hero.title)}</div>
@@ -308,20 +313,24 @@ function drawDiscover(root, activeSource) {
     </div>
   ` : '';
 
+  const hasHero = heroItems.length > 0 && (data?.heroType === 'backdrop' || data?.heroType === 'fanned');
+  document.getElementById('app')?.classList.toggle('is-win-over-hero', hasHero);
   root.innerHTML = `
-    <div class="discover-topbar">
+    <div class="discover-topbar ${hasHero ? 'is-over-hero' : ''}" id="discover-topbar">
       <button class="source-pill" id="btn-source-switcher">
-        <span class="source-badge-icon">${renderSourceIconHtml(activeSource, 22)}</span>
+        <span class="source-badge-icon">${renderSourceIconHtml(activeSource, 20)}</span>
         <span>${escapeHtml(activeSource.name)}</span>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
-      <div style="display:flex;align-items:center;gap:8px;">
-        <button class="circle-icon-btn" id="btn-refresh-discover" title="刷新当前源" aria-label="刷新当前源">
+      <div class="discover-topbar-actions">
+        <button class="topbar-search-pill" id="btn-open-search" title="聚合搜索" aria-label="聚合搜索">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span>搜索影片、剧集...</span>
+        </button>
+        <button class="topbar-icon-btn" id="btn-refresh-discover" title="刷新当前源" aria-label="刷新当前源">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
         </button>
-        <button class="circle-icon-btn" id="btn-open-search" title="搜索" aria-label="搜索">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        </button>
+        <span class="topbar-win-divider" aria-hidden="true"></span>
       </div>
     </div>
 
@@ -336,10 +345,69 @@ function drawDiscover(root, activeSource) {
 
   attachNavScrollAutoHide(root);
 
+  const topbarEl = root.querySelector('#discover-topbar');
+  if (root._discoverScrollHandler) {
+    root.removeEventListener('scroll', root._discoverScrollHandler);
+  }
+  root._discoverScrollHandler = () => {
+    if (!topbarEl) return;
+    const scrolled = root.scrollTop > 24;
+    topbarEl.classList.toggle('is-scrolled', scrolled);
+    topbarEl.classList.toggle('is-over-hero', hasHero && !scrolled);
+    document.getElementById('app')?.classList.toggle('is-win-over-hero', hasHero && !scrolled);
+  };
+  root.addEventListener('scroll', root._discoverScrollHandler, { passive: true });
+
+  const HERO_AUTO_MS = 10000;
+  let heroHovered = false;
+  let suppressHeroClickUntil = 0;
+  let lastWheelSwitchAt = 0;
+
+  const startHeroTimer = () => {
+    if (discoverState.heroTimer) {
+      clearInterval(discoverState.heroTimer);
+      discoverState.heroTimer = null;
+    }
+    if (heroItems.length > 1) {
+      discoverState.heroTimer = setInterval(() => {
+        if (state.tab !== 'discover' || state.route || heroHovered) return;
+        goHero(discoverState.heroIndex + 1, false);
+      }, HERO_AUTO_MS);
+    }
+  };
+
+  const goHero = (nextIndex, resetTimer = true) => {
+    if (!heroItems.length) return;
+    discoverState.heroIndex = ((nextIndex % heroItems.length) + heroItems.length) % heroItems.length;
+    const host = root.querySelector('#hero-host');
+    if (host) {
+      host.innerHTML = renderHeroInner(data, discoverState.heroIndex);
+      bindHeroEvents();
+    }
+    if (resetTimer) startHeroTimer();
+  };
+
+  const heroHostEl = root.querySelector('#hero-host');
+  if (heroHostEl) {
+    heroHostEl.addEventListener('mouseenter', () => { heroHovered = true; });
+    heroHostEl.addEventListener('mouseleave', () => { heroHovered = false; });
+    heroHostEl.addEventListener('wheel', (e) => {
+      if (heroItems.length <= 1) return;
+      if (Math.abs(e.deltaX) > 28 && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.3) {
+        e.preventDefault();
+        const now = Date.now();
+        if (now - lastWheelSwitchAt < 450) return;
+        lastWheelSwitchAt = now;
+        goHero(discoverState.heroIndex + (e.deltaX > 0 ? 1 : -1), true);
+      }
+    }, { passive: false });
+  }
+
   const bindHeroEvents = () => {
     const hero = heroItems[discoverState.heroIndex] || heroItems[0] || null;
     if (hero) {
       root.querySelector('#hero-open-btn')?.addEventListener('click', (e) => {
+        if (Date.now() < suppressHeroClickUntil) return;
         if (e.target.closest('[data-dot]')) return;
         openItem(hero);
       });
@@ -347,28 +415,38 @@ function drawDiscover(root, activeSource) {
     root.querySelectorAll('[data-dot]').forEach(dot => {
       dot.addEventListener('click', (e) => {
         e.stopPropagation();
-        discoverState.heroIndex = Number(dot.dataset.dot);
-        const host = root.querySelector('#hero-host');
-        if (host) {
-          host.innerHTML = renderHeroInner(data, discoverState.heroIndex);
-          bindHeroEvents();
-        }
+        goHero(Number(dot.dataset.dot), true);
       });
     });
+
+    const swipeEl = root.querySelector('.hero-immersive-stage, .hero-fanned-wrap');
+    if (swipeEl && heroItems.length > 1) {
+      let startX = 0;
+      let startY = 0;
+      let tracking = false;
+      swipeEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        if (e.target.closest('[data-dot]')) return;
+        tracking = true;
+        startX = e.clientX;
+        startY = e.clientY;
+      });
+      const finishSwipe = (e) => {
+        if (!tracking) return;
+        tracking = false;
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        if (Math.abs(dx) >= 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          suppressHeroClickUntil = Date.now() + 280;
+          goHero(discoverState.heroIndex + (dx < 0 ? 1 : -1), true);
+        }
+      };
+      swipeEl.addEventListener('pointerup', finishSwipe);
+      swipeEl.addEventListener('pointercancel', () => { tracking = false; });
+    }
   };
   bindHeroEvents();
-
-  if (heroItems.length > 1) {
-    discoverState.heroTimer = setInterval(() => {
-      if (state.tab !== 'discover' || state.route) return;
-      discoverState.heroIndex = (discoverState.heroIndex + 1) % heroItems.length;
-      const host = root.querySelector('#hero-host');
-      if (host) {
-        host.innerHTML = renderHeroInner(data, discoverState.heroIndex);
-        bindHeroEvents();
-      }
-    }, 6500);
-  }
+  startHeroTimer();
 
   root.querySelector('#btn-source-switcher')?.addEventListener('click', openSourceSheet);
   root.querySelector('#btn-refresh-discover')?.addEventListener('click', () => {

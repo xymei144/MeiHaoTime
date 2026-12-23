@@ -20,6 +20,7 @@ function renderApp() {
   const isPlayer = state.route?.name === 'player';
   appEl?.classList.toggle('is-player-route', isPlayer);
   if (!isPlayer) appEl?.classList.remove('player-hud-hidden');
+  if (state.route || state.tab !== 'discover') appEl?.classList.remove('is-win-over-hero');
 
   renderBottomNav();
   updateMiniBar();

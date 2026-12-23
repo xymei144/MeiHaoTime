@@ -14,6 +14,7 @@ public sealed class MainForm : Form
     private readonly Panel _mpvPanel;
     private readonly WebView2 _webView;
     private readonly HostBridge _bridge;
+    private bool _lastMaximized;
 
     private const int WM_GETMINMAXINFO = 0x0024;
     private const int WM_NCCALCSIZE = 0x0083;
@@ -26,9 +27,6 @@ public sealed class MainForm : Form
     private const int HTBOTTOM = 15;
     private const int HTBOTTOMLEFT = 16;
     private const int HTBOTTOMRIGHT = 17;
-    private const int SM_CXSIZEFRAME = 32;
-    private const int SM_CYSIZEFRAME = 33;
-    private const int SM_CXPADDEDBORDER = 92;
 
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
@@ -60,17 +58,11 @@ public sealed class MainForm : Form
         public IntPtr lppos;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MARGINS { public int Left, Right, Top, Bottom; }
-
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS pMarInset);
-
     [DllImport("user32.dll")]
-    private static extern int GetSystemMetrics(int nIndex);
+    private static extern bool IsZoomed(IntPtr hWnd);
 
     private string WindowStateFile => Path.Combine(_paths.DataRoot, "window.json");
 
@@ -88,10 +80,19 @@ public sealed class MainForm : Form
         ControlBox = false;
         MinimumSize = new Size(760, 520);
         DoubleBuffered = true;
-        Padding = new Padding(5);
-        Resize += (_, _) => Padding = WindowState == FormWindowState.Maximized ? Padding.Empty : new Padding(5);
+        Padding = Padding.Empty;
+        Resize += (_, _) =>
+        {
+            bool isMax = WindowState == FormWindowState.Maximized;
+            if (isMax != _lastMaximized)
+            {
+                _lastMaximized = isMax;
+                _bridge?.SendEvent("window.stateChanged", new { maximized = isMax });
+            }
+        };
 
         ApplyInitialBounds();
+        _lastMaximized = WindowState == FormWindowState.Maximized;
 
         _mpvPanel = new Panel
         {
@@ -280,8 +281,6 @@ public sealed class MainForm : Form
             DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
             int borderColor = 0x00282320;
             DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
-            var margins = new MARGINS { Left = 0, Right = 0, Top = 1, Bottom = 0 };
-            DwmExtendFrameIntoClientArea(Handle, ref margins);
         }
         catch { }
     }
@@ -311,16 +310,16 @@ public sealed class MainForm : Form
     {
         if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
         {
-            if (WindowState == FormWindowState.Maximized)
+            if (IsZoomed(Handle))
             {
                 var p = Marshal.PtrToStructure<NCCALCSIZE_PARAMS>(m.LParam);
-                int pad = GetSystemMetrics(SM_CXPADDEDBORDER);
-                int fx = GetSystemMetrics(SM_CXSIZEFRAME) + pad;
-                int fy = GetSystemMetrics(SM_CYSIZEFRAME) + pad;
-                p.rgrc0.Left += fx;
-                p.rgrc0.Top += fy;
-                p.rgrc0.Right -= fx;
-                p.rgrc0.Bottom -= fy;
+                var wa = Screen.FromHandle(Handle).WorkingArea;
+                // 仅当系统将最大化窗口外框推至工作区外（如 Aero Snap 溢出）时，才将客户区裁齐到工作区，
+                // 避免与 WM_GETMINMAXINFO 叠加缩进导致四周出现 8px 黑边。
+                if (p.rgrc0.Left < wa.Left) p.rgrc0.Left = wa.Left;
+                if (p.rgrc0.Top < wa.Top) p.rgrc0.Top = wa.Top;
+                if (p.rgrc0.Right > wa.Right) p.rgrc0.Right = wa.Right;
+                if (p.rgrc0.Bottom > wa.Bottom) p.rgrc0.Bottom = wa.Bottom;
                 Marshal.StructureToPtr(p, m.LParam, true);
             }
             m.Result = IntPtr.Zero;

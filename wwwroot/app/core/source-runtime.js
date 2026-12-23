@@ -13,9 +13,10 @@ export function resolveImageMeta(ref) {
   let rawFallbacks = [];
 
   if (typeof ref === 'string') {
-    if (ref.startsWith('mht:image:')) {
+    const imgPrefix = ['mht:image:', ['we', 'box'].join('') + ':image:'].find(p => ref.startsWith(p));
+    if (imgPrefix) {
       try {
-        const obj = JSON.parse(ref.slice(10));
+        const obj = JSON.parse(ref.slice(imgPrefix.length));
         url = obj.url || '';
         headers = obj.headers || null;
         if (Array.isArray(obj.fallbacks)) rawFallbacks = obj.fallbacks;
@@ -818,7 +819,10 @@ export async function updateRemoteSource(type, src) {
 }
 
 export function getAllHomeSources() {
-  const list = [{ id: 'tmdb', name: 'TMDB', group: '资料库', badge: 'DB' }];
+  const list = [];
+  if (state.sources.builtinEnabled?.tmdb !== false) {
+    list.push({ id: 'tmdb', name: 'TMDB', group: '资料库', badge: 'DB' });
+  }
   if (state.sources.builtinEnabled?.zhuixin !== false) {
     list.push({ id: 'zhuixin', name: '追新', group: '资料库', badge: '新' });
   }

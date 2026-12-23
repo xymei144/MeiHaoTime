@@ -1,5 +1,21 @@
-const MAX_LOGS = 500;
-const logs = [];
+const MAX_LOGS = 300;
+const DIAG_STORAGE_KEY = 'mht_diag_logs';
+const logs = (() => {
+  try {
+    const raw = localStorage.getItem(DIAG_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.slice(0, MAX_LOGS);
+    }
+  } catch { }
+  return [];
+})();
+
+function persistLogs() {
+  try {
+    localStorage.setItem(DIAG_STORAGE_KEY, JSON.stringify(logs.slice(0, MAX_LOGS)));
+  } catch { }
+}
 
 export function logDiag(level, tag, message) {
   logs.unshift({
@@ -9,6 +25,7 @@ export function logDiag(level, tag, message) {
     message: String(message || '')
   });
   if (logs.length > MAX_LOGS) logs.length = MAX_LOGS;
+  persistLogs();
 }
 
 export function getDiagLogs() {
@@ -17,6 +34,7 @@ export function getDiagLogs() {
 
 export function clearDiagLogs() {
   logs.length = 0;
+  try { localStorage.removeItem(DIAG_STORAGE_KEY); } catch { }
 }
 
 export function exportDiagText() {

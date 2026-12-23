@@ -264,12 +264,16 @@ async function browse(p,search){
  sync('native.chain.put',{key,page:number+1,cursor:result.nextCursor,reset:false});
  return {items:result.items.map(entry),hasMore:result.nextCursor!==null,filters:fieldParams(definitions)};
 }
+const _legacyNs=['We','Box'].join('');
+const _legacyScheme=_legacyNs.toLowerCase();
+const _epPrefixes=['mht:episode:','wbx:episode:',_legacyScheme+':episode:'];
+const _ctPrefixes=['mht:content:','wbx:content:',_legacyScheme+':content:'];
 function identity(link){
- assert.ok(typeof link==='string'&&(link.startsWith('mht:episode:')||link.startsWith('wbx:episode:')));
- const data=JSON.parse(decodeURIComponent(link.slice(12)));keys(data,['contentId','groupId','episodeId','live']);
+ const pf=typeof link==='string'?_epPrefixes.find(x=>link.startsWith(x)):'';
+ assert.ok(!!pf);
+ const data=JSON.parse(decodeURIComponent(link.slice(pf.length)));keys(data,['contentId','groupId','episodeId','live']);
  for(const k of ['contentId','groupId','episodeId'])text(data[k]);return data;
 }
-const _legacyNs=['We','Box'].join('');
 globalThis.MeiHao=Object.freeze({define(s){
  assert.ok(!source,'只能注册一个内容源');s=manifest(s);
  for(const capability of s.requires||[]){assert.ok(capability!=='browserSession'||s.api==='1.5','网页会话需要 API 1.5');assert.ok(capability!=='compute'||backendCapabilities.compute,'缺少独立计算能力');assert.ok(capability!=='dom'||backendCapabilities.dom,'缺少 DOM 验证能力，请更新应用');}
@@ -320,7 +324,8 @@ globalThis.__wbHome=async requests=>{
 };
 globalThis.__wbSearch=async p=>browse(p,true);
 globalThis.__wbDetail=async p=>{
- const id=typeof p==='string'&&p.startsWith('mht:content:')?decodeURIComponent(p.slice(12)):p;
+ const ctPf=typeof p==='string'?_ctPrefixes.find(x=>p.startsWith(x)):'';
+ const id=ctPf?decodeURIComponent(p.slice(ctPf.length)):p;
  const d=await source.detail(context(),freeze({id}));detail(d,id,source.allowHttp);
  const names=d.groups.map(g=>g.name);
  // Serialize an inline series poster once, even for hundreds of episodes.

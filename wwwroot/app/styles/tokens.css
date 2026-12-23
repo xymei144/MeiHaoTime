@@ -1,20 +1,44 @@
 :root {
-  --bg-canvas: #0d0f14;
-  --bg-surface: #171a21;
-  --bg-surface-2: #1f232d;
-  --bg-glass: rgba(23, 26, 33, 0.78);
+  --bg-canvas: #0b0d13;
+  --bg-surface: #151923;
+  --bg-surface-2: #1d2230;
+  --bg-card: rgba(22, 26, 38, 0.52);
+  --bg-sidebar: rgba(16, 19, 28, 0.58);
+  --bg-sidebar-solid: #12151d;
+  --bg-subnav: rgba(18, 22, 32, 0.44);
+  --bg-modal: rgba(20, 24, 34, 0.78);
+  --bg-modal-solid: #161a24;
+  --bg-popover: rgba(24, 28, 38, 0.94);
+  --bg-topbar-scrolled: rgba(13, 15, 20, 0.82);
+  --bg-input: rgba(255, 255, 255, 0.06);
+  --bg-glass: rgba(23, 26, 33, 0.68);
   --bg-pill: rgba(255, 255, 255, 0.08);
   --bg-pill-hover: rgba(255, 255, 255, 0.14);
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
+  --bg-hover: rgba(255, 255, 255, 0.075);
+  --border-subtle: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.17);
+
+  --card-blur: blur(22px) saturate(1.45);
+  --card-shadow: 0 10px 30px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --card-border: rgba(255, 255, 255, 0.10);
 
   --text-primary: #f2f4f8;
   --text-secondary: #9aa2b1;
   --text-muted: #6c7484;
 
-  --accent-primary: #b4c5ff;
-  --accent-primary-text: #0f172a;
-  --accent-tint: rgba(180, 197, 255, 0.18);
+  --win-btn-color: rgba(242, 244, 248, 0.78);
+  --win-btn-hover: rgba(255, 255, 255, 0.12);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.62);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.15);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+
+  --accent-primary: #c4b5fd;
+  --accent-primary-text: #1a1033;
+  --accent-tint: rgba(167, 139, 250, 0.22);
+  --accent-glow: rgba(168, 85, 247, 0.34);
+  --accent-glow-2: rgba(59, 130, 246, 0.24);
+  --accent-border: rgba(196, 181, 253, 0.48);
+  --accent-shadow: rgba(168, 85, 247, 0.38);
   --accent-gold: #f5b841;
   --accent-danger: #f26d6d;
 
@@ -27,6 +51,84 @@
   --font-sans: 'Microsoft YaHei UI', 'PingFang SC', 'Segoe UI', system-ui, sans-serif;
   --transition-fast: 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
   --transition-smooth: 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root[data-theme="light"] {
+  --bg-canvas: #edf1f8;
+  --bg-surface: #ffffff;
+  --bg-surface-2: #e6ebf4;
+  --bg-card: rgba(255, 255, 255, 0.62);
+  --bg-sidebar: rgba(255, 255, 255, 0.58);
+  --bg-sidebar-solid: #ffffff;
+  --bg-subnav: rgba(255, 255, 255, 0.46);
+  --bg-modal: rgba(255, 255, 255, 0.82);
+  --bg-modal-solid: #ffffff;
+  --bg-popover: rgba(255, 255, 255, 0.96);
+  --bg-topbar-scrolled: rgba(237, 241, 248, 0.84);
+  --bg-input: rgba(15, 23, 42, 0.05);
+  --bg-glass: rgba(255, 255, 255, 0.72);
+  --bg-pill: rgba(15, 23, 42, 0.06);
+  --bg-pill-hover: rgba(15, 23, 42, 0.11);
+  --bg-hover: rgba(15, 23, 42, 0.055);
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.18);
+
+  --card-blur: blur(24px) saturate(1.65);
+  --card-shadow: 0 10px 30px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --card-border: rgba(255, 255, 255, 0.75);
+
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --text-muted: #6b7280;
+
+  --win-btn-color: rgba(17, 24, 39, 0.74);
+  --win-btn-hover: rgba(15, 23, 42, 0.09);
+  --shadow-modal: 0 20px 56px rgba(15, 23, 42, 0.16);
+  --scrollbar-thumb: rgba(15, 23, 42, 0.18);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.32);
+  --accent-danger: #dc2626;
+}
+
+:root[data-ui-style="pure"] {
+  --bg-canvas: #0d0f14;
+  --bg-surface: #171b24;
+  --bg-sidebar: #12151c;
+  --bg-subnav: #141821;
+  --bg-card: #171b24;
+  --bg-modal: #171b24;
+  --bg-popover: #1b202b;
+  --bg-glass: #171b24;
+  --card-blur: none;
+  --card-shadow: none;
+  --card-border: var(--border-strong);
+}
+:root[data-theme="light"][data-ui-style="pure"] {
+  --bg-canvas: #f2f4f8;
+  --bg-surface: #ffffff;
+  --bg-sidebar: #ffffff;
+  --bg-subnav: #f7f8fb;
+  --bg-card: #ffffff;
+  --bg-modal: #ffffff;
+  --bg-popover: #ffffff;
+  --bg-glass: #ffffff;
+}
+
+:root[data-ui-style="pure"] .pc-sidebar,
+:root[data-ui-style="pure"] .pc-sb-popover,
+:root[data-ui-style="pure"] .bottom-nav,
+:root[data-ui-style="pure"] .circle-icon-btn,
+:root[data-ui-style="pure"] .sheet-card,
+:root[data-ui-style="pure"] .launcher-card,
+:root[data-ui-style="pure"] .folder-desk-card,
+:root[data-ui-style="pure"] .settings-nav,
+:root[data-ui-style="pure"] .set-card,
+:root[data-ui-style="pure"] .discover-topbar,
+:root[data-ui-style="pure"] .source-pill,
+:root[data-ui-style="pure"] .topbar-search-pill,
+:root[data-ui-style="pure"] .topbar-icon-btn,
+:root[data-ui-style="pure"] .detail-card {
+  backdrop-filter: none !important;
+  box-shadow: none !important;
 }
 
 * {
@@ -62,11 +164,11 @@ html, body {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--scrollbar-thumb);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.26);
+  background: var(--scrollbar-thumb-hover);
 }
 
 *,

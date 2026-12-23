@@ -1,537 +1,353 @@
-import { state, BUILD_INFO, THEME_COLORS, saveSettings, saveSources, switchSpace, pushRoute, popRoute } from '../core/state.js';
+import { state, BUILD_INFO, THEME_COLORS, normalizeThemeColor, saveSettings, saveSources, switchSpace, getSourceSortPref, setSourceSortPref, togglePinSource, isSourcePinned, isSourceAbnormal, sortSourcesList } from '../core/state.js';
 import { getAllHomeSources, findSourceById, getJsSourceMeta, updateJsSourceSettings, detectImportType, checkSourceHealth, updateRemoteSource, inspectAndNormalizeJsSource, invokeJsLogin } from '../core/source-runtime.js';
 import { invalidateDiscoverCache } from './discover.js';
 import { parseXtreamUrl } from '../core/m3u.js';
-import { getDiagLogs, clearDiagLogs, exportDiagText } from '../core/diagnostics.js';
-import { openSourceSheet, renderSourceIconHtml } from './source-sheet.js';
+import { getDiagLogs, clearDiagLogs, exportDiagText, logDiag } from '../core/diagnostics.js';
+import { openSourceSheet, openFolderManagerModal, renderSourceIconHtml } from './source-sheet.js';
 import { callHost, showToast } from '../core/bridge.js';
 import { escapeHtml, escapeAttr } from '../components/poster-card.js';
-import { attachNavScrollAutoHide } from '../components/bottom-nav.js';
 import { badgeBox } from '../components/icons.js';
 
+let activeSection = 'appearance'; // appearance | playback | sources | data
+let activeSourceTab = 'import';   // import | js | vod | live | builtin
 let settingsFilter = '';
+let cachedDiskUsageMb = null;
+let diagFilter = 'all';           // all | import | health | play | error
+let lastImportLogs = [];
+let lastHealthLogs = [];
+let importOnlyFail = false;
+let healthOnlyFail = false;
+
+const SECTION_KEYWORDS = {
+  appearance: '外观 窗口 大小 尺寸 主题 颜色 深浅 海报 密度 布局 导航 风格 毛玻璃 密码 第二空间',
+  playback: '播放 引擎 mpv webview2 画面 比例 广告 跳过 片头 片尾 连播 进度 并发 弹幕 字号 密度 屏蔽 透明',
+  sources: '内容源 导入 js vod 直播 体检 更新 停用 追新 播客 电台 分类 收纳',
+  data: 'tmdb 网关 代理 镜像 epg 缓存 记录 备份 恢复 下载 目录 诊断 日志 关于 版本'
+};
 
 export function renderSettings(root) {
-  const homeName = getAllHomeSources().find(s => s.id === state.settings.homeSourceId)?.name || 'TMDB';
-  const modeLabel = { dark: '黑暗', light: '明亮', system: '跟随系统' }[state.settings.themeMode] || '黑暗';
-  const engineLabel = { web: 'WebView2', mpv: 'MPV', mpv_hw: 'MPV 硬解' }[state.settings.playerEngine] || 'WebView2';
+  if (root.querySelector('.settings-desk')) {
+    root.querySelectorAll('[data-set-nav]').forEach(x => x.classList.toggle('is-active', x.dataset.setNav === activeSection));
+    const spSpan = root.querySelector('#set-switch-space span');
+    if (spSpan) spSpan.textContent = state.space === 'second' ? '返回第一空间' : '进入第二空间';
+    renderActivePane(root, true);
+    return;
+  }
 
-  const groups = [
-    {
-      label: '通用',
-      items: [
-        { id: 'appearance', icon: badgeBox('appearance', 'rgba(85,130,210,0.18)', '#79a8ff'), title: '外观与显示', trail: modeLabel, onClick: () => openSub('appearance', '外观与显示') }
-      ]
-    },
-    {
-      label: '浏览',
-      items: [
-        { id: 'home', icon: badgeBox('home', 'rgba(65,165,165,0.18)', '#62d0d0'), title: '首页内容', trail: homeName, onClick: openSourceSheet },
-        { id: 'tmdb', icon: badgeBox('grid', 'rgba(85,130,210,0.18)', '#79a8ff'), title: 'TMDB 服务', trail: state.settings.tmdbApiKey ? '已配置' : '', onClick: () => openSub('tmdb', 'TMDB 服务') },
-        {
-          id: 'second-space',
-          icon: badgeBox('lock', 'rgba(205,95,95,0.18)', '#e27b7b'),
-          title: state.space === 'second' ? '返回第一空间' : '第二空间',
-          trail: state.space === 'second' ? '第一空间' : '进入',
-          onClick: async () => {
-            const target = state.space === 'second' ? 'primary' : 'second';
-            if (target === 'second' && state.settings.secondSpacePass) {
-              const ok = await promptSecondSpacePass(state.settings.secondSpacePass);
-              if (!ok) return;
-            }
-            invalidateDiscoverCache();
-            await switchSpace(target);
-            showToast(target === 'second' ? '已进入第二空间' : '已返回第一空间');
-          }
-        }
-      ]
-    },
-    {
-      label: '内容源',
-      items: [
-        { id: 'import', icon: badgeBox('plus', 'rgba(72,175,115,0.18)', '#67cf90'), title: '导入内容源', trail: '链接 / 文件', onClick: () => openSub('import', '导入内容源') },
-        { id: 'js', icon: badgeBox('code', 'rgba(130,110,210,0.18)', '#a492ff'), title: 'JS 内容源', trail: `${state.sources.js.filter(s => s.category !== 'live').length} 个`, onClick: () => openSub('js', 'JS 内容源') },
-        { id: 'vod', icon: badgeBox('layers', 'rgba(130,110,210,0.18)', '#a492ff'), title: 'VOD 内容源', trail: `${state.sources.vod.length} 个`, onClick: () => openSub('vod', 'VOD 内容源') },
-        { id: 'live', icon: badgeBox('tv', 'rgba(205,145,65,0.18)', '#e5b15d'), title: '直播源', trail: `${state.sources.live.length + state.sources.js.filter(s => s.category === 'live').length} 个`, onClick: () => openSub('live', '直播源') },
-        { id: 'builtin', icon: badgeBox('calendar', 'rgba(195,95,110,0.18)', '#df7d8c'), title: '内置内容', trail: '', onClick: () => openSub('builtin', '内置内容') }
-      ]
-    },
-    {
-      label: '播放器',
-      items: [
-        { id: 'player', icon: badgeBox('play', 'rgba(72,175,115,0.18)', '#67cf90'), title: '播放设置', trail: engineLabel, onClick: () => openSub('player', '播放设置') },
-        { id: 'buffer', icon: badgeBox('gauge', 'rgba(205,145,65,0.18)', '#e5b15d'), title: '视频缓冲', trail: `${state.settings.videoBufferMb} MB`, onClick: () => openSub('player', '视频缓冲') },
-        { id: 'danmaku', icon: badgeBox('danmaku', 'rgba(130,110,210,0.18)', '#a492ff'), title: '弹幕设置', trail: state.settings.danmakuEnabled ? '已开启' : '未开启', onClick: () => openSub('danmaku', '弹幕设置') }
-      ]
-    },
-    {
-      label: '数据',
-      items: [
-        {
-          id: 'history-toggle',
-          icon: badgeBox('history', 'rgba(85,130,210,0.18)', '#79a8ff'),
-          title: '浏览记录',
-          trail: state.settings.historyEnabled ? '已开启' : '已关闭',
-          onClick: async () => {
-            await saveSettings({ historyEnabled: !state.settings.historyEnabled });
-            showToast(state.settings.historyEnabled ? '已开启浏览记录' : '已关闭浏览记录');
-          }
-        },
-        { id: 'api-cache', icon: badgeBox('database', 'rgba(205,145,65,0.18)', '#e5b15d'), title: '接口缓存', trail: `${state.settings.apiCacheMinutes} 分钟`, onClick: () => openSub('cache', '缓存管理') },
-        { id: 'img-cache', icon: badgeBox('image', 'rgba(65,165,165,0.18)', '#62d0d0'), title: '图片缓存', trail: `${state.settings.imageCacheMb || 256} MB`, onClick: () => openSub('cache', '缓存管理') },
-        { id: 'backup', icon: badgeBox('backup', 'rgba(65,165,165,0.18)', '#62d0d0'), title: '备份与恢复', trail: '', onClick: () => openSub('backup', '备份与恢复') },
-        { id: 'diag', icon: badgeBox('info', 'rgba(205,95,95,0.18)', '#e27b7b'), title: '诊断日志', trail: `${getDiagLogs().length} 条`, onClick: () => openSub('diag', '诊断日志') }
-      ]
-    },
-    {
-      label: '关于',
-      items: [
-        { id: 'about', icon: badgeBox('info', 'rgba(65,165,165,0.18)', '#62d0d0'), title: '莓好时光', trail: `${BUILD_INFO.version} (${BUILD_INFO.build})`, onClick: () => showToast(`莓好时光 ${BUILD_INFO.version} (Build ${BUILD_INFO.build})`) }
-      ]
-    }
+  const navItems = [
+    { id: 'appearance', label: '外观与窗口', icon: badgeBox('appearance', 'rgba(85,130,210,0.18)', '#79a8ff') },
+    { id: 'playback', label: '播放与弹幕', icon: badgeBox('play', 'rgba(72,175,115,0.18)', '#67cf90') },
+    { id: 'sources', label: '内容源与导入', icon: badgeBox('layers', 'rgba(130,110,210,0.18)', '#a492ff') },
+    { id: 'data', label: '服务与数据', icon: badgeBox('database', 'rgba(205,145,65,0.18)', '#e5b15d') }
   ];
 
-  const q = settingsFilter.trim().toLowerCase();
-  const renderedGroups = groups.map(g => {
-    const items = q ? g.items.filter(i => i.title.toLowerCase().includes(q)) : g.items;
-    if (items.length === 0) return '';
-    return `
-      <div class="group-label">${g.label}</div>
-      <div class="grouped-card">
-        ${items.map(item => `
-          <div class="grouped-row" data-setting-id="${item.id}">
-            ${item.icon}
-            <div class="row-main"><div class="row-title">${escapeHtml(item.title)}</div></div>
-            <div class="row-trail">${escapeHtml(item.trail)} ›</div>
-          </div>
-        `).join('')}
-      </div>
-    `;
-  }).join('');
-
   root.innerHTML = `
-    <div class="page-shell">
-      <div class="page-header">
-        <div class="page-title-row">
-          <h1 class="page-title">设置</h1>
-          <span class="page-sub">Build ${BUILD_INFO.build}</span>
+    <div class="settings-desk">
+      <aside class="settings-nav">
+        <div class="settings-nav-title">
+          <span>设置</span>
+          <span style="font-size:11.5px;font-weight:600;color:var(--text-muted);">Build ${BUILD_INFO.build}</span>
         </div>
-      </div>
+        <div class="settings-nav-search">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="settings-search" type="text" placeholder="搜索设置项..." value="${escapeAttr(settingsFilter)}" />
+        </div>
+        ${navItems.map(n => `
+          <button class="settings-nav-item ${activeSection === n.id ? 'is-active' : ''}" data-set-nav="${n.id}">
+            ${n.icon}
+            <span>${n.label}</span>
+          </button>
+        `).join('')}
 
-      <div class="search-pill-box" style="margin-bottom:8px;">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <input id="settings-search" type="text" placeholder="搜索设置" value="${escapeHtml(settingsFilter)}" />
-      </div>
+        <div class="settings-nav-foot">
+          <button class="settings-nav-item" id="set-open-sources">
+            ${badgeBox('home', 'rgba(65,165,165,0.18)', '#62d0d0')}
+            <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">全部内容源</span>
+          </button>
+          <button class="settings-nav-item" id="set-open-folders">
+            ${badgeBox('grid', 'rgba(130,110,210,0.18)', '#a492ff')}
+            <span>分类收纳管理</span>
+          </button>
+          <button class="settings-nav-item" id="set-switch-space">
+            ${badgeBox('lock', 'rgba(205,95,95,0.18)', '#e27b7b')}
+            <span>${state.space === 'second' ? '返回第一空间' : '进入第二空间'}</span>
+          </button>
+          <div style="padding:6px 10px 0;font-size:11.5px;color:var(--text-muted);">
+            莓好时光 v${BUILD_INFO.version}
+          </div>
+        </div>
+      </aside>
 
-      ${renderedGroups}
-
-      <div style="text-align:center;color:var(--text-muted);font-size:12px;margin-top:26px;">
-        莓好时光 v${BUILD_INFO.version} · ${BUILD_INFO.timestamp}
-      </div>
+      <main class="settings-pane" id="settings-pane">
+        <div class="settings-pane-inner" id="settings-pane-inner"></div>
+      </main>
     </div>
   `;
 
-  attachNavScrollAutoHide(root);
+  root.querySelectorAll('[data-set-nav]').forEach(btn => btn.addEventListener('click', () => {
+    activeSection = btn.dataset.setNav;
+    root.querySelectorAll('[data-set-nav]').forEach(x => x.classList.toggle('is-active', x.dataset.setNav === activeSection));
+    renderActivePane(root, false);
+  }));
+
+  root.querySelector('#set-open-sources')?.addEventListener('click', openSourceSheet);
+  root.querySelector('#set-open-folders')?.addEventListener('click', () => openFolderManagerModal());
+  root.querySelector('#set-switch-space')?.addEventListener('click', async () => {
+    const target = state.space === 'second' ? 'primary' : 'second';
+    if (target === 'second' && state.settings.secondSpacePass) {
+      const ok = await promptSecondSpacePass(state.settings.secondSpacePass);
+      if (!ok) return;
+    }
+    invalidateDiscoverCache();
+    await switchSpace(target);
+    showToast(target === 'second' ? '已进入第二空间' : '已返回第一空间');
+  });
 
   const searchInput = root.querySelector('#settings-search');
   searchInput?.addEventListener('input', (e) => {
     settingsFilter = e.target.value;
-    renderSettings(root);
-    const next = root.querySelector('#settings-search');
-    if (next) {
-      next.focus();
-      next.setSelectionRange(settingsFilter.length, settingsFilter.length);
+    const q = settingsFilter.trim().toLowerCase();
+    if (q) {
+      const curMatch = SECTION_KEYWORDS[activeSection]?.includes(q);
+      if (!curMatch) {
+        const hit = Object.entries(SECTION_KEYWORDS).find(([, kw]) => kw.includes(q));
+        if (hit && hit[0] !== activeSection) {
+          activeSection = hit[0];
+          root.querySelectorAll('[data-set-nav]').forEach(x => x.classList.toggle('is-active', x.dataset.setNav === activeSection));
+        }
+      }
     }
+    renderActivePane(root);
   });
 
-  const actionMap = new Map();
-  groups.forEach(g => g.items.forEach(i => actionMap.set(i.id, i.onClick)));
-  root.querySelectorAll('[data-setting-id]').forEach(row => {
-    row.addEventListener('click', () => actionMap.get(row.dataset.settingId)?.());
-  });
-}
-
-function openSub(subId, title) {
-  pushRoute({ name: 'settings-sub', params: { subId, title } });
+  renderActivePane(root, false);
 }
 
 export async function renderSettingsSub(root, params) {
-  const { subId, title } = params;
-  let bodyHtml = '';
+  const subId = params?.subId || 'appearance';
+  if (subId === 'appearance') activeSection = 'appearance';
+  else if (subId === 'player' || subId === 'danmaku') activeSection = 'playback';
+  else if (['import', 'js', 'vod', 'live', 'builtin'].includes(subId)) {
+    activeSection = 'sources';
+    activeSourceTab = subId;
+  } else {
+    activeSection = 'data';
+  }
+  renderSettings(root);
+}
 
-  if (subId === 'appearance') {
-    bodyHtml = `
-      <div class="grouped-card" style="padding:18px;display:flex;flex-direction:column;gap:16px;">
-        <div>
-          <label class="row-sub">导航布局</label>
-          <div style="display:flex;gap:8px;margin-top:8px;">
-            ${[['sidebar', 'PC 左侧边栏'], ['bottom', '底部浮栏']].map(([v, l]) =>
-              `<button class="chip-btn ${(state.settings.navLayout || 'sidebar') === v ? 'is-active' : ''}" data-nav-layout="${v}">${l}</button>`
-            ).join('')}
-          </div>
-        </div>
-        <div>
-          <label class="row-sub">视觉风格</label>
-          <div style="display:flex;gap:8px;margin-top:8px;">
-            ${[['glass', '深色毛玻璃'], ['pure', '纯净暗黑']].map(([v, l]) =>
-              `<button class="chip-btn ${(state.settings.uiStyle || 'glass') === v ? 'is-active' : ''}" data-ui-style="${v}">${l}</button>`
-            ).join('')}
-          </div>
-        </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-          <div>
-            <div class="row-title">第二空间访问密码</div>
-            <div class="row-sub">${state.settings.secondSpacePass ? '已开启密码保护' : '未设置密码'}</div>
-          </div>
-          <div style="display:flex;gap:6px;">
-            <button class="btn-tonal-pill" id="btn-set-space-pass" style="height:32px;font-size:12px;">${state.settings.secondSpacePass ? '修改密码' : '设置密码'}</button>
-            ${state.settings.secondSpacePass ? `<button class="btn-tonal-pill" id="btn-clr-space-pass" style="height:32px;font-size:12px;color:var(--accent-danger);">关闭</button>` : ''}
-          </div>
-        </div>
-        <div>
-          <label class="row-sub">外观模式</label>
-          <div style="display:flex;gap:8px;margin-top:8px;">
-            ${[['dark', '黑暗'], ['light', '明亮'], ['system', '跟随系统']].map(([v, l]) =>
-              `<button class="chip-btn ${state.settings.themeMode === v ? 'is-active' : ''}" data-theme-mode="${v}">${l}</button>`
-            ).join('')}
-          </div>
-        </div>
-        <div>
-          <label class="row-sub">界面主题色</label>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
-            ${Object.entries(THEME_COLORS).map(([k, info]) =>
-              `<button class="chip-btn ${state.settings.themeColor === k ? 'is-active' : ''}" data-theme-color="${k}">${info.label}</button>`
-            ).join('')}
-          </div>
-        </div>
-        <div>
-          <label class="row-sub">海报密度</label>
-          <div style="display:flex;gap:8px;margin-top:8px;">
-            ${[[3, '3 列 · 标准'], [4, '4 列 · 紧凑'], [5, '5 列 · 密集']].map(([v, l]) =>
-              `<button class="chip-btn ${Number(state.settings.posterDensity) === v ? 'is-active' : ''}" data-density="${v}">${l}</button>`
-            ).join('')}
-          </div>
-        </div>
-        <div>
-          <label class="row-sub">默认打开窗口大小</label>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
-            ${[
-              ['auto', '自适应大屏 (92%)'],
-              ['remember', '记住上次大小'],
-              ['maximized', '启动最大化'],
-              ['1280x760', '1280 × 760'],
-              ['1440x860', '1440 × 860'],
-              ['1600x960', '1600 × 960'],
-              ['1920x1080', '1920 × 1080']
-            ].map(([k, l]) => {
-              const mode = state.settings.windowSizeMode || 'auto';
-              const curW = Number(state.settings.windowCustomWidth || 1440);
-              const curH = Number(state.settings.windowCustomHeight || 860);
-              const active = k.includes('x')
-                ? (mode === 'custom' && `${curW}x${curH}` === k)
-                : mode === k;
-              return `<button class="chip-btn ${active ? 'is-active' : ''}" data-win-preset="${k}">${l}</button>`;
-            }).join('')}
-          </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;">
-            <input id="win-custom-w" type="number" min="760" max="3840" value="${Number(state.settings.windowCustomWidth || 1440)}" class="search-pill-box" style="width:108px;height:34px;padding:0 12px;" placeholder="宽" />
-            <span style="color:var(--text-secondary);font-size:13px;">×</span>
-            <input id="win-custom-h" type="number" min="520" max="2160" value="${Number(state.settings.windowCustomHeight || 860)}" class="search-pill-box" style="width:108px;height:34px;padding:0 12px;" placeholder="高" />
-            <button class="btn-tonal-pill" id="btn-win-custom-apply" style="height:34px;font-size:12px;">应用并保存</button>
-            <button class="chip-btn" id="btn-win-use-cur" style="height:34px;">使用当前窗口</button>
-          </div>
-          <div class="row-sub" style="margin-top:6px;">
-            当前：${
-              state.settings.windowSizeMode === 'maximized' ? '启动最大化'
-                : state.settings.windowSizeMode === 'remember' ? '记住上次关闭时的尺寸'
-                : state.settings.windowSizeMode === 'custom' ? `自定义 ${Number(state.settings.windowCustomWidth || 1440)} × ${Number(state.settings.windowCustomHeight || 860)}`
-                : '自适应屏幕工作区 92%'
-            }（最小 760 × 520，超出屏幕时自动适配）
-          </div>
-        </div>
-      </div>
-    `;
-  } else if (subId === 'player') {
-    bodyHtml = `
-      <div class="grouped-card" style="padding:18px;display:flex;flex-direction:column;gap:14px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;">
-          <div><div class="row-title">自动播放下一集</div><div class="row-sub">临近结尾或播完自动切换</div></div>
-          <button class="m3-switch ${state.settings.autoNext ? 'is-on' : ''}" id="sw-autonext"></button>
-        </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;">
-          <div><div class="row-title">记住播放进度</div><div class="row-sub">自动续播上次观看位置</div></div>
-          <button class="m3-switch ${state.settings.rememberProgress ? 'is-on' : ''}" id="sw-remprog"></button>
-        </div>
-        <div>
-          <label class="row-sub">默认播放引擎</label>
-          <select id="pl-eng" class="search-pill-box" style="width:100%;margin-top:6px;color:var(--text-primary);background:var(--bg-surface-2);">
-            <option value="web" ${state.settings.playerEngine === 'web' ? 'selected' : ''}>WebView2（内置 HLS）</option>
-            <option value="mpv" ${state.settings.playerEngine === 'mpv' ? 'selected' : ''}>MPV（需 libmpv-2.dll）</option>
-            <option value="mpv_hw" ${state.settings.playerEngine === 'mpv_hw' ? 'selected' : ''}>MPV 零拷贝硬解（4K 推荐）</option>
-          </select>
-        </div>
-        <div>
-          <label class="row-sub">默认画面比例</label>
-          <select id="pl-aspect" class="search-pill-box" style="width:100%;margin-top:6px;color:var(--text-primary);background:var(--bg-surface-2);">
-            <option value="fit" ${state.settings.aspectMode === 'fit' ? 'selected' : ''}>适应</option>
-            <option value="crop" ${state.settings.aspectMode === 'crop' ? 'selected' : ''}>裁切</option>
-            <option value="stretch" ${state.settings.aspectMode === 'stretch' ? 'selected' : ''}>拉伸</option>
-            <option value="pan" ${state.settings.aspectMode === 'pan' ? 'selected' : ''}>全景</option>
-          </select>
-        </div>
-        <div>
-          <label class="row-sub">去插播广告（HLS 过滤）</label>
-          <select id="pl-adfilter" class="search-pill-box" style="width:100%;margin-top:6px;color:var(--text-primary);background:var(--bg-surface-2);">
-            <option value="off" ${state.settings.adFilterScope === 'off' ? 'selected' : ''}>已关闭</option>
-            <option value="vod" ${state.settings.adFilterScope === 'vod' ? 'selected' : ''}>仅 VOD 源</option>
-            <option value="all" ${state.settings.adFilterScope === 'all' ? 'selected' : ''}>全部点播源（VOD + JS）</option>
-          </select>
-        </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-          <div>
-            <label class="row-sub">片头跳过 (0-1800秒)</label>
-            <input id="pl-skip-intro" type="number" min="0" max="1800" class="search-pill-box" style="width:100%;margin-top:6px;color:var(--text-primary);" value="${state.settings.skipIntroSec || 0}" />
-          </div>
-          <div>
-            <label class="row-sub">片尾跳过 (0-1800秒)</label>
-            <input id="pl-skip-outro" type="number" min="0" max="1800" class="search-pill-box" style="width:100%;margin-top:6px;color:var(--text-primary);" value="${state.settings.skipOutroSec || 0}" />
-          </div>
-        </div>
-        <div>
-          <label class="row-sub">并发下载线程数</label>
-          <select id="dl-conc" class="search-pill-box" style="width:100%;margin-top:6px;color:var(--text-primary);background:var(--bg-surface-2);">
-            <option value="2" ${Number(state.settings.downloadConcurrency) === 2 ? 'selected' : ''}>2 路（省流稳定）</option>
-            <option value="4" ${Number(state.settings.downloadConcurrency || 4) === 4 ? 'selected' : ''}>4 路（推荐）</option>
-            <option value="6" ${Number(state.settings.downloadConcurrency) === 6 ? 'selected' : ''}>6 路（高速）</option>
-          </select>
-        </div>
-        <button class="btn-primary-pill" id="save-player-btn">保存播放设置</button>
-      </div>
-    `;
-  } else if (subId === 'builtin') {
-    const zxOn = state.sources.builtinEnabled?.zhuixin !== false;
-    const podOn = state.sources.builtinEnabled?.podcasts !== false;
-    const radOn = state.sources.builtinEnabled?.radio !== false;
-    bodyHtml = `
-      <div class="grouped-card">
-        <div class="grouped-row">
-          <div class="row-main"><div class="row-title">追新</div><div class="row-sub">发现页显示影视与新番追新日历</div></div>
-          <button class="m3-switch ${zxOn ? 'is-on' : ''}" id="sw-zx"></button>
-        </div>
-        <div class="grouped-row">
-          <div class="row-main"><div class="row-title">播客</div><div class="row-sub">开启后在发现页浏览并收听播客</div></div>
-          <div style="display:flex;align-items:center;gap:12px;">
-            <button class="btn-tonal-pill" data-cfg-src="builtin_podcasts" style="height:32px;padding:0 12px;">配置</button>
-            <button class="m3-switch ${podOn ? 'is-on' : ''}" id="sw-pod"></button>
-          </div>
-        </div>
-        <div class="grouped-row">
-          <div class="row-main"><div class="row-title">电台</div><div class="row-sub">开启后在发现页浏览并收听电台</div></div>
-          <div style="display:flex;align-items:center;gap:12px;">
-            <button class="btn-tonal-pill" data-cfg-src="builtin_radio" style="height:32px;padding:0 12px;">配置</button>
-            <button class="m3-switch ${radOn ? 'is-on' : ''}" id="sw-rad"></button>
-          </div>
-        </div>
-      </div>
-    `;
-  } else if (subId === 'danmaku') {
-    bodyHtml = `
-      <div class="grouped-card">
-        <div class="grouped-row">
-          <div class="row-main"><div class="row-title">弹幕开关</div><div class="row-sub">与播放器同步，记住最后一次设置</div></div>
-          <button class="m3-switch ${state.settings.danmakuEnabled ? 'is-on' : ''}" id="sw-danmaku"></button>
-        </div>
-        <div style="padding:16px;display:flex;flex-direction:column;gap:12px;">
-          <label class="row-sub">弹弹play 兼容服务地址</label>
-          <input id="dm-api" class="search-pill-box" style="color:var(--text-primary);" value="${escapeHtml(state.settings.danmakuApi || '')}" placeholder="粘贴弹弹play兼容服务地址" />
-          <label class="row-sub">关键词屏蔽（逗号分隔，如：剧透,广告）</label>
-          <input id="dm-block" class="search-pill-box" style="color:var(--text-primary);" value="${escapeHtml(state.settings.danmakuBlockKeywords || '')}" placeholder="剧透,广告" />
-          <label class="row-sub">字号</label>
-          <div style="display:flex;gap:8px;">
-            ${[[16, '小 · 16 sp'], [20, '中 · 20 sp'], [24, '大 · 24 sp']].map(([v, l]) =>
-              `<button class="chip-btn ${Number(state.settings.danmakuFontSize || 20) === v ? 'is-active' : ''}" data-dm-size="${v}">${l}</button>`
-            ).join('')}
-          </div>
-          <label class="row-sub">密度</label>
-          <div style="display:flex;gap:8px;">
-            ${[[3, '稀疏 · 3 行'], [6, '适中 · 6 行'], [10, '密集 · 10 行']].map(([v, l]) =>
-              `<button class="chip-btn ${Number(state.settings.danmakuDensity || 6) === v ? 'is-active' : ''}" data-dm-dens="${v}">${l}</button>`
-            ).join('')}
-          </div>
-          <label class="row-sub">显示区域</label>
-          <div style="display:flex;gap:8px;">
-            ${[[25, '1/4屏'], [50, '半屏'], [75, '3/4屏'], [100, '全屏']].map(([v, l]) =>
-              `<button class="chip-btn ${Number(state.settings.danmakuArea || 50) === v ? 'is-active' : ''}" data-dm-area="${v}">${l}</button>`
-            ).join('')}
-          </div>
-          <label class="row-sub">弹幕透明度：${state.settings.danmakuOpacity || 85}%</label>
-          <input id="dm-opacity" type="range" min="20" max="100" value="${state.settings.danmakuOpacity || 85}" />
-          <button class="btn-primary-pill" id="save-dm-btn">保存弹幕配置</button>
-        </div>
-      </div>
-    `;
-  } else if (subId === 'import') {
-    bodyHtml = `
-      <div class="grouped-card" style="padding:18px;display:flex;flex-direction:column;gap:12px;">
-        <div style="font-size:14px;font-weight:600;">链接或本地文件导入 · 自动识别 JS / VOD / M3U / TXT / Xtream</div>
-        <input id="imp-name" class="search-pill-box" style="width:100%;color:var(--text-primary);" placeholder="名称（可选）" />
-        <input id="imp-url" class="search-pill-box" style="width:100%;color:var(--text-primary);" placeholder="粘贴内容源链接（含 get.php Xtream 链接）" />
-        <div style="display:flex;gap:10px;">
-          <button class="btn-primary-pill" id="imp-url-btn">连接并导入</button>
-          <button class="btn-tonal-pill" id="imp-file-btn">从设备导入文件</button>
-        </div>
-      </div>
-    `;
-  } else if (subId === 'js' || subId === 'vod' || subId === 'live') {
-    const entries = subId === 'js'
-      ? (state.sources.js || []).filter(s => s.category !== 'live').map(s => ({ bucket: 'js', src: s }))
-      : subId === 'vod'
-        ? (state.sources.vod || []).map(s => ({ bucket: 'vod', src: s }))
-        : [
-            ...(state.sources.js || []).filter(s => s.category === 'live').map(s => ({ bucket: 'js', src: s })),
-            ...(state.sources.live || []).map(s => ({ bucket: 'live', src: s }))
-          ];
-    const targetLabel = state.space === 'primary' ? '移至第二空间' : '移至第一空间';
-    bodyHtml = `
-      ${entries.length > 0 ? `
-        <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
-          ${subId === 'js' ? `<button class="btn-tonal-pill" id="src-normalize-all" style="height:34px;">整理去重</button>` : ''}
-          ${subId !== 'live' ? `<button class="btn-tonal-pill" id="src-health-all" style="height:34px;">源健康体检</button>` : ''}
-          <button class="btn-tonal-pill" id="src-update-all" style="height:34px;">一键更新远程源</button>
-          ${subId !== 'live' ? `<button class="btn-tonal-pill" id="src-disable-bad" style="height:34px;">一键停用异常源</button>` : ''}
-        </div>
-      ` : ''}
-      ${entries.length > 0
-        ? `<div class="grouped-card">${entries.map(({ bucket, src: s }) => {
-            const on = s.enabled !== false;
-            const isBlurred = Array.isArray(state.settings.blurSourceIds) && state.settings.blurSourceIds.includes(s.id);
-            const hasLogin = !!(bucket === 'js' && s.code && /\blogin\s*\(/i.test(s.code));
-            const checkInfo = s.lastCheck ? (s.lastCheck.ok ? ` · 可用 ${s.lastCheck.ms}ms` : ` · 异常`) : '';
-            const iconHtml = renderSourceIconHtml({ id: s.id, icon: s.customIcon || s.icon || '' }, 34);
-            return `
-              <div class="grouped-row">
-                <div class="row-icon-box">${iconHtml}</div>
-                <div class="row-main">
-                  <div class="row-title">${escapeHtml(s.customName || s.name)}</div>
-                  <div class="row-sub">${escapeHtml((s.url || (bucket === 'js' && subId === 'live' ? '直播脚本' : '本地导入')) + checkInfo)}</div>
-                </div>
-                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                  ${hasLogin ? `<button class="btn-tonal-pill" data-login-src="${escapeHtml(s.id)}" style="height:30px;padding:0 10px;font-size:12px;">登录</button>` : ''}
-                  ${bucket === 'js' ? `<button class="btn-tonal-pill" data-cfg-src="${escapeHtml(s.id)}" style="height:30px;padding:0 10px;font-size:12px;">配置</button>` : ''}
-                  <button class="btn-tonal-pill ${isBlurred ? 'is-active' : ''}" data-blur-src="${escapeHtml(s.id)}" style="height:30px;padding:0 10px;font-size:12px;${isBlurred ? 'background:var(--accent-tint);color:var(--accent-primary);' : ''}">${isBlurred ? '已模糊' : '模糊'}</button>
-                  ${bucket === 'js' ? `<button class="btn-tonal-pill" data-clrcache-src="${escapeHtml(s.id)}" style="height:30px;padding:0 10px;font-size:12px;">清数据</button>` : ''}
-                  ${s.url ? `<button class="btn-tonal-pill" data-upd-bucket="${bucket}" data-upd-id="${escapeHtml(s.id)}" style="height:30px;padding:0 10px;font-size:12px;">更新</button>` : ''}
-                  <button class="btn-tonal-pill" data-ren-bucket="${bucket}" data-ren-id="${escapeHtml(s.id)}" style="height:30px;padding:0 10px;font-size:12px;">改名</button>
-                  <button class="btn-tonal-pill" data-move-bucket="${bucket}" data-move-id="${escapeHtml(s.id)}" style="height:30px;padding:0 10px;font-size:12px;">${targetLabel}</button>
-                  <button class="m3-switch ${on ? 'is-on' : ''}" data-tog-bucket="${bucket}" data-tog-id="${escapeHtml(s.id)}" style="transform:scale(0.82);"></button>
-                  <button class="btn-tonal-pill" data-del-bucket="${bucket}" data-del-id="${escapeHtml(s.id)}" style="height:30px;padding:0 10px;font-size:12px;color:var(--accent-danger);">删除</button>
-                </div>
-              </div>
-            `;
-          }).join('')}</div>`
-        : `<div class="empty-state"><div class="empty-title">暂无${escapeHtml(title)}</div><div class="empty-sub">可在「导入内容源」中添加链接或本地文件</div></div>`}
-    `;
-  } else if (subId === 'tmdb') {
-    bodyHtml = `
-      <div class="grouped-card" style="padding:18px;display:flex;flex-direction:column;gap:12px;">
-        <label class="row-sub">API Key（可选，留空使用内置网关）</label>
-        <input id="tmdb-key" class="search-pill-box" style="color:var(--text-primary);" value="${escapeHtml(state.settings.tmdbApiKey)}" placeholder="可选：填入个人 TMDB v3 Key" />
-        <label class="row-sub">TMDB 服务地址（可选）</label>
-        <input id="tmdb-proxy" class="search-pill-box" style="color:var(--text-primary);" value="${escapeHtml(state.settings.tmdbProxy)}" placeholder="https://recommend.feifeiduck.com/tmdb" />
-        <label class="row-sub">海报镜像地址（国内访问慢可替换）</label>
-        <input id="tmdb-mirror" class="search-pill-box" style="color:var(--text-primary);" value="${escapeHtml(state.settings.tmdbPosterMirror || '')}" placeholder="例如 https://image.tmdb.org/t/p" />
-        <label class="row-sub">全局默认 EPG（XMLTV 地址）</label>
-        <input id="global-epg" class="search-pill-box" style="color:var(--text-primary);" value="${escapeHtml(state.settings.globalEpgUrl || '')}" placeholder="https://.../epg.xml（留空关闭）" />
-        <label class="row-sub">HTTP 代理地址（可选）</label>
-        <input id="http-proxy" class="search-pill-box" style="color:var(--text-primary);" value="${escapeHtml(state.settings.httpProxy)}" placeholder="http://127.0.0.1:7890" />
-        <button class="btn-primary-pill" id="save-tmdb-btn">保存设置</button>
-      </div>
-    `;
-  } else if (subId === 'cache') {
-    const usage = await callHost('cache.getUsage').catch(() => ({ usedMb: 0 }));
-    bodyHtml = `
-      <div class="grouped-card">
-        <div class="grouped-row" id="clr-api-cache">
-          <div class="row-main"><div class="row-title">清除接口缓存</div><div class="row-sub">当前时效：${state.settings.apiCacheMinutes} 分钟</div></div>
-          <div class="row-trail">清理 ›</div>
-        </div>
-        <div class="grouped-row" id="clr-img-cache">
-          <div class="row-main"><div class="row-title">清除图片缓存</div><div class="row-sub">磁盘已用 ${usage?.usedMb ?? 0} MB</div></div>
-          <div class="row-trail">清理 ›</div>
-        </div>
-      </div>
-    `;
-  } else if (subId === 'backup') {
-    bodyHtml = `
-      <div class="grouped-card">
-        <div class="grouped-row" id="bk-export">
-          <div class="row-main"><div class="row-title">导出备份</div><div class="row-sub">导出当前空间设置、内容源、收藏与记录</div></div>
-          <div class="row-trail">导出 ›</div>
-        </div>
-        <div class="grouped-row" id="bk-merge">
-          <div class="row-main"><div class="row-title">合并恢复</div><div class="row-sub">仅补充缺失项，保留已有数据</div></div>
-          <div class="row-trail">导入 ›</div>
-        </div>
-        <div class="grouped-row" id="bk-import">
-          <div class="row-main"><div class="row-title">覆盖恢复</div><div class="row-sub">导入备份覆盖当前空间数据</div></div>
-          <div class="row-trail">恢复 ›</div>
-        </div>
-        <div class="grouped-row" id="bk-dldir">
-          <div class="row-main"><div class="row-title">下载保存目录</div><div class="row-sub">${escapeHtml(state.hostPaths.downloadDir)}</div></div>
-          <div class="row-trail">更改 ›</div>
-        </div>
-      </div>
-    `;
-  } else if (subId === 'diag') {
-    const logs = getDiagLogs();
-    bodyHtml = `
-      <div style="display:flex;gap:8px;margin-bottom:14px;">
-        <button class="btn-tonal-pill" id="diag-copy" style="height:34px;">复制诊断</button>
-        <button class="btn-tonal-pill" id="diag-clear" style="height:34px;">清空日志</button>
-      </div>
-      <div class="grouped-card" style="padding:14px;max-height:60vh;overflow-y:auto;font-family:monospace;font-size:12px;">
-        ${logs.length === 0 ? '<div style="color:var(--text-secondary);">暂无诊断记录</div>' : logs.map(l =>
-          `<div style="padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.05);">[${escapeHtml(l.ts)}] [${escapeHtml(l.level)}] [${escapeHtml(l.tag)}] ${escapeHtml(l.message)}</div>`
-        ).join('')}
-      </div>
-    `;
+function renderActivePane(root, preserveScroll = true) {
+  const inner = root.querySelector('#settings-pane-inner');
+  if (!inner) return;
+  const pane = root.querySelector('#settings-pane');
+  const prevScrollTop = preserveScroll && pane ? pane.scrollTop : 0;
+  const prevRootScrollTop = preserveScroll ? root.scrollTop : 0;
+
+  if (activeSection === 'appearance') {
+    inner.innerHTML = renderAppearanceHtml();
+    bindAppearanceEvents(root, inner);
+  } else if (activeSection === 'playback') {
+    inner.innerHTML = renderPlaybackHtml();
+    bindPlaybackEvents(root, inner);
+  } else if (activeSection === 'sources') {
+    inner.innerHTML = renderSourcesHtml();
+    bindSourcesEvents(root, inner);
+  } else {
+    inner.innerHTML = renderDataHtml();
+    bindDataEvents(root, inner);
+    if (cachedDiskUsageMb === null) {
+      callHost('cache.getUsage').then(res => {
+        cachedDiskUsageMb = res?.usedMb ?? 0;
+        const el = inner.querySelector('#img-cache-usage');
+        if (el) el.textContent = `磁盘已用 ${cachedDiskUsageMb} MB`;
+      }).catch(() => {});
+    }
   }
 
-  root.innerHTML = `
-    <div class="page-shell">
-      <div class="page-header">
-        <div class="page-title-row">
-          <button class="circle-icon-btn" id="sub-back" aria-label="返回">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
-          </button>
-          <h1 class="page-title" style="font-size:20px;">${escapeHtml(title)}</h1>
+  applyPaneSearchFilter(inner);
+  if (preserveScroll) {
+    if (pane) pane.scrollTop = prevScrollTop;
+    root.scrollTop = prevRootScrollTop;
+  } else {
+    if (pane) pane.scrollTop = 0;
+    root.scrollTop = 0;
+  }
+}
+
+function applyPaneSearchFilter(inner) {
+  const q = settingsFilter.trim().toLowerCase();
+  if (!q) return;
+  inner.querySelectorAll('.set-card').forEach(card => {
+    const rows = [...card.querySelectorAll('.set-row, .set-src-row')];
+    if (rows.length === 0) return;
+    let visibleCount = 0;
+    rows.forEach(r => {
+      const hit = r.textContent.toLowerCase().includes(q);
+      r.style.display = hit ? '' : 'none';
+      if (hit) visibleCount++;
+    });
+    card.style.display = visibleCount > 0 ? '' : 'none';
+  });
+}
+
+// =========================================================
+// Section 1: 外观与窗口
+// =========================================================
+function renderAppearanceHtml() {
+  const winMode = state.settings.windowSizeMode || 'auto';
+  const curW = Number(state.settings.windowCustomWidth || 1440);
+  const curH = Number(state.settings.windowCustomHeight || 860);
+
+  return `
+    <div class="set-pane-head">
+      <h1 class="set-pane-title">外观与窗口</h1>
+      <span class="set-pane-sub">桌面布局、主题配色与启动窗口大小</span>
+    </div>
+
+    <div class="set-card">
+      <div class="set-card-head">界面与排版</div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">导航布局</div>
+          <div class="row-sub">PC 推荐左侧边栏，或切换底部浮栏</div>
+        </div>
+        <div class="set-row-ctrl">
+          <div class="seg-control">
+            ${[['sidebar', 'PC 左侧边栏'], ['bottom', '底部浮栏']].map(([v, l]) =>
+              `<button class="seg-btn ${(state.settings.navLayout || 'sidebar') === v ? 'is-active' : ''}" data-nav-layout="${v}">${l}</button>`
+            ).join('')}
+          </div>
         </div>
       </div>
-      ${bodyHtml}
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">材质风格</div>
+          <div class="row-sub">切换毛玻璃氛围通透质感或纯净实色平面</div>
+        </div>
+        <div class="set-row-ctrl">
+          <div class="seg-control">
+            ${[['glass', '通透毛玻璃'], ['pure', '纯净纯色']].map(([v, l]) =>
+              `<button class="seg-btn ${(state.settings.uiStyle || 'glass') === v ? 'is-active' : ''}" data-ui-style="${v}">${l}</button>`
+            ).join('')}
+          </div>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">外观模式</div>
+          <div class="row-sub">支持跟随 Windows 系统明暗切换</div>
+        </div>
+        <div class="set-row-ctrl">
+          <div class="seg-control">
+            ${[['dark', '深色'], ['light', '浅色'], ['system', '跟随系统']].map(([v, l]) =>
+              `<button class="seg-btn ${state.settings.themeMode === v ? 'is-active' : ''}" data-theme-mode="${v}">${l}</button>`
+            ).join('')}
+          </div>
+        </div>
+      </div>
+      <div class="set-row is-stack">
+        <div class="set-row-info">
+          <div class="row-title">界面主题色</div>
+          <div class="row-sub">同步联动氛围光效、导航选中态与交互控件高亮</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${Object.entries(THEME_COLORS).map(([k, info]) => {
+            const active = normalizeThemeColor(state.settings.themeColor) === k;
+            return `<button class="theme-swatch-btn ${active ? 'is-active' : ''}" data-theme-color="${k}"><span class="theme-color-dot" style="background:${info.dot};"></span><span>${info.label}</span></button>`;
+          }).join('')}
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">海报列密度</div>
+          <div class="row-sub">控制发现页与分类页卡片列数</div>
+        </div>
+        <div class="set-row-ctrl">
+          <div class="seg-control">
+            ${[[3, '3 列 · 标准'], [4, '4 列 · 紧凑'], [5, '5 列 · 密集']].map(([v, l]) =>
+              `<button class="seg-btn ${Number(state.settings.posterDensity) === v ? 'is-active' : ''}" data-density="${v}">${l}</button>`
+            ).join('')}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="set-card">
+      <div class="set-card-head">默认打开窗口大小</div>
+      <div class="set-row is-stack">
+        <div class="set-row-info">
+          <div class="row-title">预设启动尺寸</div>
+          <div class="row-sub">点击立即调整窗口，并在下次启动时生效</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${[
+            ['auto', '自适应大屏 (92%)'],
+            ['remember', '记住上次大小'],
+            ['maximized', '启动最大化'],
+            ['1280x760', '1280 × 760'],
+            ['1440x860', '1440 × 860'],
+            ['1600x960', '1600 × 960'],
+            ['1920x1080', '1920 × 1080']
+          ].map(([k, l]) => {
+            const active = k.includes('x') ? (winMode === 'custom' && `${curW}x${curH}` === k) : winMode === k;
+            return `<button class="chip-btn ${active ? 'is-active' : ''}" data-win-preset="${k}">${l}</button>`;
+          }).join('')}
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">自定义宽高（px）</div>
+          <div class="row-sub">最小 760 × 520，超出屏幕工作区时自动适配</div>
+        </div>
+        <div class="set-row-ctrl">
+          <input id="win-custom-w" type="number" min="760" max="3840" value="${curW}" class="set-input" style="width:92px;" placeholder="宽" />
+          <span style="color:var(--text-secondary);">×</span>
+          <input id="win-custom-h" type="number" min="520" max="2160" value="${curH}" class="set-input" style="width:92px;" placeholder="高" />
+          <button class="btn-tonal-pill" id="btn-win-custom-apply" style="height:34px;font-size:12px;">应用并保存</button>
+          <button class="chip-btn" id="btn-win-use-cur" style="height:34px;">使用当前窗口</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="set-card">
+      <div class="set-card-head">隐私空间</div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">第二空间访问密码</div>
+          <div class="row-sub">${state.settings.secondSpacePass ? '已开启密码保护' : '未设置密码，点击即可直接进入'}</div>
+        </div>
+        <div class="set-row-ctrl">
+          <button class="btn-tonal-pill" id="btn-set-space-pass" style="height:32px;font-size:12px;">${state.settings.secondSpacePass ? '修改密码' : '设置密码'}</button>
+          ${state.settings.secondSpacePass ? `<button class="btn-tonal-pill" id="btn-clr-space-pass" style="height:32px;font-size:12px;color:var(--accent-danger);">关闭</button>` : ''}
+        </div>
+      </div>
     </div>
   `;
+}
 
-  root.querySelector('#sub-back')?.addEventListener('click', () => popRoute());
-  root.querySelectorAll('[data-nav-layout]').forEach(b => b.addEventListener('click', async () => { await saveSettings({ navLayout: b.dataset.navLayout }); renderSettingsSub(root, params); }));
-  root.querySelectorAll('[data-ui-style]').forEach(b => b.addEventListener('click', async () => { await saveSettings({ uiStyle: b.dataset.uiStyle }); renderSettingsSub(root, params); }));
-  root.querySelector('#btn-set-space-pass')?.addEventListener('click', async () => {
-    const p1 = window.prompt('请输入新密码（留空取消）');
-    if (!p1) return;
-    const p2 = window.prompt('请再次输入新密码确认');
-    if (p1 !== p2) return showToast('两次密码不一致');
-    await saveSettings({ secondSpacePass: p1 });
-    showToast('已设置第二空间密码');
-    renderSettingsSub(root, params);
-  });
-  root.querySelector('#btn-clr-space-pass')?.addEventListener('click', async () => {
-    await saveSettings({ secondSpacePass: '' });
-    showToast('已关闭第二空间密码');
-    renderSettingsSub(root, params);
-  });
-  root.querySelectorAll('[data-theme-mode]').forEach(b => b.addEventListener('click', async () => { await saveSettings({ themeMode: b.dataset.themeMode }); renderSettingsSub(root, params); }));
-  root.querySelectorAll('[data-theme-color]').forEach(b => b.addEventListener('click', async () => { await saveSettings({ themeColor: b.dataset.themeColor }); renderSettingsSub(root, params); }));
-  root.querySelectorAll('[data-density]').forEach(b => b.addEventListener('click', async () => { await saveSettings({ posterDensity: Number(b.dataset.density) }); renderSettingsSub(root, params); }));
-  root.querySelectorAll('[data-win-preset]').forEach(b => b.addEventListener('click', async () => {
+function bindAppearanceEvents(root, inner) {
+  inner.querySelectorAll('[data-nav-layout]').forEach(b => b.addEventListener('click', async () => {
+    await saveSettings({ navLayout: b.dataset.navLayout });
+    renderActivePane(root);
+  }));
+  inner.querySelectorAll('[data-ui-style]').forEach(b => b.addEventListener('click', async () => {
+    await saveSettings({ uiStyle: b.dataset.uiStyle });
+    renderActivePane(root);
+  }));
+  inner.querySelectorAll('[data-theme-mode]').forEach(b => b.addEventListener('click', async () => {
+    await saveSettings({ themeMode: b.dataset.themeMode });
+    renderActivePane(root);
+  }));
+  inner.querySelectorAll('[data-theme-color]').forEach(b => b.addEventListener('click', async () => {
+    await saveSettings({ themeColor: b.dataset.themeColor });
+    renderActivePane(root);
+  }));
+  inner.querySelectorAll('[data-density]').forEach(b => b.addEventListener('click', async () => {
+    await saveSettings({ posterDensity: Number(b.dataset.density) });
+    renderActivePane(root);
+  }));
+
+  inner.querySelectorAll('[data-win-preset]').forEach(b => b.addEventListener('click', async () => {
     const key = b.dataset.winPreset;
     let mode = key;
     let width = Number(state.settings.windowCustomWidth || 1440);
@@ -545,17 +361,19 @@ export async function renderSettingsSub(root, params) {
     await saveSettings({ windowSizeMode: mode, windowCustomWidth: width, windowCustomHeight: height });
     await callHost('window.setDefaultSize', { mode, width, height, applyNow: true }).catch(() => {});
     showToast(`默认窗口大小已设为：${b.textContent}`);
-    renderSettingsSub(root, params);
+    renderActivePane(root);
   }));
-  root.querySelector('#btn-win-custom-apply')?.addEventListener('click', async () => {
-    const w = Math.max(760, Math.min(3840, Math.round(Number(root.querySelector('#win-custom-w')?.value || 1440))));
-    const h = Math.max(520, Math.min(2160, Math.round(Number(root.querySelector('#win-custom-h')?.value || 860))));
+
+  inner.querySelector('#btn-win-custom-apply')?.addEventListener('click', async () => {
+    const w = Math.max(760, Math.min(3840, Math.round(Number(inner.querySelector('#win-custom-w')?.value || 1440))));
+    const h = Math.max(520, Math.min(2160, Math.round(Number(inner.querySelector('#win-custom-h')?.value || 860))));
     await saveSettings({ windowSizeMode: 'custom', windowCustomWidth: w, windowCustomHeight: h });
     await callHost('window.setDefaultSize', { mode: 'custom', width: w, height: h, applyNow: true }).catch(() => {});
     showToast(`已应用自定义默认窗口：${w} × ${h}`);
-    renderSettingsSub(root, params);
+    renderActivePane(root);
   });
-  root.querySelector('#btn-win-use-cur')?.addEventListener('click', async () => {
+
+  inner.querySelector('#btn-win-use-cur')?.addEventListener('click', async () => {
     try {
       const st = await callHost('window.getState');
       const w = Math.max(760, Number(st?.width || 1440));
@@ -563,59 +381,551 @@ export async function renderSettingsSub(root, params) {
       await saveSettings({ windowSizeMode: 'custom', windowCustomWidth: w, windowCustomHeight: h });
       await callHost('window.setDefaultSize', { mode: 'custom', width: w, height: h, applyNow: false }).catch(() => {});
       showToast(`已将当前窗口尺寸 (${w} × ${h}) 设为默认`);
-      renderSettingsSub(root, params);
+      renderActivePane(root);
     } catch { }
   });
 
-  root.querySelector('#sw-autonext')?.addEventListener('click', async () => { await saveSettings({ autoNext: !state.settings.autoNext }); renderSettingsSub(root, params); });
-  root.querySelector('#sw-remprog')?.addEventListener('click', async () => { await saveSettings({ rememberProgress: !state.settings.rememberProgress }); renderSettingsSub(root, params); });
-  root.querySelector('#save-player-btn')?.addEventListener('click', async () => {
+  inner.querySelector('#btn-set-space-pass')?.addEventListener('click', async () => {
+    const p1 = window.prompt('请输入新密码（留空取消）');
+    if (!p1) return;
+    const p2 = window.prompt('请再次输入新密码确认');
+    if (p1 !== p2) return showToast('两次密码不一致');
+    await saveSettings({ secondSpacePass: p1 });
+    showToast('已设置第二空间密码');
+    renderActivePane(root);
+  });
+  inner.querySelector('#btn-clr-space-pass')?.addEventListener('click', async () => {
+    await saveSettings({ secondSpacePass: '' });
+    showToast('已关闭第二空间密码');
+    renderActivePane(root);
+  });
+}
+
+// =========================================================
+// Section 2: 播放与弹幕
+// =========================================================
+function renderPlaybackHtml() {
+  return `
+    <div class="set-pane-head">
+      <h1 class="set-pane-title">播放与弹幕</h1>
+      <span class="set-pane-sub">播放内核、跳过片头片尾与弹幕样式</span>
+    </div>
+
+    <div class="set-card">
+      <div class="set-card-head">播放器内核与行为</div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">默认播放引擎</div>
+          <div class="row-sub">4K / HEVC 推荐使用 MPV 零拷贝硬解</div>
+        </div>
+        <div class="set-row-ctrl">
+          <select id="pl-eng" class="set-select" style="width:230px;">
+            <option value="web" ${state.settings.playerEngine === 'web' ? 'selected' : ''}>WebView2（内置 HLS）</option>
+            <option value="mpv" ${state.settings.playerEngine === 'mpv' ? 'selected' : ''}>MPV（libmpv-2.dll）</option>
+            <option value="mpv_hw" ${state.settings.playerEngine === 'mpv_hw' ? 'selected' : ''}>MPV 零拷贝硬解（推荐）</option>
+          </select>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">默认画面比例</div>
+          <div class="row-sub">进入播放页时的初始填充方式</div>
+        </div>
+        <div class="set-row-ctrl">
+          <select id="pl-aspect" class="set-select" style="width:150px;">
+            <option value="fit" ${state.settings.aspectMode === 'fit' ? 'selected' : ''}>适应</option>
+            <option value="crop" ${state.settings.aspectMode === 'crop' ? 'selected' : ''}>裁切</option>
+            <option value="stretch" ${state.settings.aspectMode === 'stretch' ? 'selected' : ''}>拉伸</option>
+            <option value="pan" ${state.settings.aspectMode === 'pan' ? 'selected' : ''}>全景</option>
+          </select>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">去插播广告（HLS 过滤）</div>
+          <div class="row-sub">自动过滤 m3u8 中的插播广告分片</div>
+        </div>
+        <div class="set-row-ctrl">
+          <select id="pl-adfilter" class="set-select" style="width:200px;">
+            <option value="off" ${state.settings.adFilterScope === 'off' ? 'selected' : ''}>已关闭</option>
+            <option value="vod" ${state.settings.adFilterScope === 'vod' ? 'selected' : ''}>仅 VOD 源</option>
+            <option value="all" ${state.settings.adFilterScope === 'all' ? 'selected' : ''}>全部点播源（VOD + JS）</option>
+          </select>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">自动播放下一集</div>
+          <div class="row-sub">临近结尾或播完自动切换</div>
+        </div>
+        <button class="m3-switch ${state.settings.autoNext ? 'is-on' : ''}" id="sw-autonext"></button>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">记住播放进度</div>
+          <div class="row-sub">自动续播上次观看位置</div>
+        </div>
+        <button class="m3-switch ${state.settings.rememberProgress ? 'is-on' : ''}" id="sw-remprog"></button>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">全局默认跳过片头 / 片尾（秒）</div>
+          <div class="row-sub">单部剧未单独设定时使用此处默认值</div>
+        </div>
+        <div class="set-row-ctrl">
+          <span class="row-sub">片头</span>
+          <input id="pl-skip-intro" type="number" min="0" max="1800" class="set-input" style="width:84px;" value="${state.settings.skipIntroSec || 0}" />
+          <span class="row-sub">片尾</span>
+          <input id="pl-skip-outro" type="number" min="0" max="1800" class="set-input" style="width:84px;" value="${state.settings.skipOutroSec || 0}" />
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">离线下载并发线程数</div>
+          <div class="row-sub">线程越多下载越快，视网络稳定性调整</div>
+        </div>
+        <div class="set-row-ctrl">
+          <select id="dl-conc" class="set-select" style="width:160px;">
+            <option value="2" ${Number(state.settings.downloadConcurrency) === 2 ? 'selected' : ''}>2 路（稳定）</option>
+            <option value="4" ${Number(state.settings.downloadConcurrency || 4) === 4 ? 'selected' : ''}>4 路（推荐）</option>
+            <option value="6" ${Number(state.settings.downloadConcurrency) === 6 ? 'selected' : ''}>6 路（高速）</option>
+          </select>
+          <button class="btn-primary-pill" id="save-player-btn">保存播放设置</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="set-card">
+      <div class="set-card-head">弹幕设置</div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">默认弹幕开关</div>
+          <div class="row-sub">与播放器同步，记住最后一次状态</div>
+        </div>
+        <button class="m3-switch ${state.settings.danmakuEnabled ? 'is-on' : ''}" id="sw-danmaku"></button>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">弹弹play 兼容服务地址</div>
+        </div>
+        <div class="set-row-ctrl" style="width:360px;">
+          <input id="dm-api" class="set-input" style="width:100%;" value="${escapeAttr(state.settings.danmakuApi || '')}" placeholder="粘贴弹弹play兼容服务地址" />
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">关键词屏蔽</div>
+          <div class="row-sub">多个关键词用英文逗号分隔</div>
+        </div>
+        <div class="set-row-ctrl" style="width:360px;">
+          <input id="dm-block" class="set-input" style="width:100%;" value="${escapeAttr(state.settings.danmakuBlockKeywords || '')}" placeholder="剧透,广告" />
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info"><div class="row-title">字号</div></div>
+        <div class="set-row-ctrl">
+          <div class="seg-control">
+            ${[[16, '小 · 16'], [20, '中 · 20'], [24, '大 · 24']].map(([v, l]) =>
+              `<button class="seg-btn ${Number(state.settings.danmakuFontSize || 20) === v ? 'is-active' : ''}" data-dm-size="${v}">${l}</button>`
+            ).join('')}
+          </div>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info"><div class="row-title">密度</div></div>
+        <div class="set-row-ctrl">
+          <div class="seg-control">
+            ${[[3, '稀疏 · 3行'], [6, '适中 · 6行'], [10, '密集 · 10行']].map(([v, l]) =>
+              `<button class="seg-btn ${Number(state.settings.danmakuDensity || 6) === v ? 'is-active' : ''}" data-dm-dens="${v}">${l}</button>`
+            ).join('')}
+          </div>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info"><div class="row-title">显示区域</div></div>
+        <div class="set-row-ctrl">
+          <div class="seg-control">
+            ${[[25, '1/4屏'], [50, '半屏'], [75, '3/4屏'], [100, '全屏']].map(([v, l]) =>
+              `<button class="seg-btn ${Number(state.settings.danmakuArea || 50) === v ? 'is-active' : ''}" data-dm-area="${v}">${l}</button>`
+            ).join('')}
+          </div>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">弹幕透明度：<span id="dm-op-val">${state.settings.danmakuOpacity || 85}%</span></div>
+        </div>
+        <div class="set-row-ctrl">
+          <input id="dm-opacity" type="range" min="20" max="100" value="${state.settings.danmakuOpacity || 85}" style="width:160px;accent-color:var(--accent-primary);" />
+          <button class="btn-primary-pill" id="save-dm-btn">保存弹幕配置</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function bindPlaybackEvents(root, inner) {
+  inner.querySelector('#sw-autonext')?.addEventListener('click', async () => {
+    await saveSettings({ autoNext: !state.settings.autoNext });
+    renderActivePane(root);
+  });
+  inner.querySelector('#sw-remprog')?.addEventListener('click', async () => {
+    await saveSettings({ rememberProgress: !state.settings.rememberProgress });
+    renderActivePane(root);
+  });
+  inner.querySelector('#save-player-btn')?.addEventListener('click', async () => {
     await saveSettings({
-      playerEngine: root.querySelector('#pl-eng').value,
-      aspectMode: root.querySelector('#pl-aspect').value,
-      adFilterScope: root.querySelector('#pl-adfilter').value,
-      skipIntroSec: Number(root.querySelector('#pl-skip-intro').value || 0),
-      skipOutroSec: Number(root.querySelector('#pl-skip-outro').value || 0),
-      downloadConcurrency: Number(root.querySelector('#dl-conc').value || 4)
+      playerEngine: inner.querySelector('#pl-eng').value,
+      aspectMode: inner.querySelector('#pl-aspect').value,
+      adFilterScope: inner.querySelector('#pl-adfilter').value,
+      skipIntroSec: Number(inner.querySelector('#pl-skip-intro').value || 0),
+      skipOutroSec: Number(inner.querySelector('#pl-skip-outro').value || 0),
+      downloadConcurrency: Number(inner.querySelector('#dl-conc').value || 4)
     });
     showToast('已保存播放设置');
   });
 
-  root.querySelector('#sw-zx')?.addEventListener('click', async () => {
-    state.sources.builtinEnabled = state.sources.builtinEnabled || {};
-    state.sources.builtinEnabled.zhuixin = state.sources.builtinEnabled.zhuixin === false;
-    await saveSources();
-    renderSettingsSub(root, params);
+  inner.querySelector('#sw-danmaku')?.addEventListener('click', async () => {
+    await saveSettings({ danmakuEnabled: !state.settings.danmakuEnabled });
+    renderActivePane(root);
   });
-  root.querySelector('#sw-pod')?.addEventListener('click', async () => {
-    state.sources.builtinEnabled = state.sources.builtinEnabled || {};
-    state.sources.builtinEnabled.podcasts = state.sources.builtinEnabled.podcasts === false;
-    await saveSources();
-    renderSettingsSub(root, params);
+  inner.querySelectorAll('[data-dm-size]').forEach(b => b.addEventListener('click', async () => {
+    await saveSettings({ danmakuFontSize: Number(b.dataset.dmSize) });
+    renderActivePane(root);
+  }));
+  inner.querySelectorAll('[data-dm-dens]').forEach(b => b.addEventListener('click', async () => {
+    await saveSettings({ danmakuDensity: Number(b.dataset.dmDens) });
+    renderActivePane(root);
+  }));
+  inner.querySelectorAll('[data-dm-area]').forEach(b => b.addEventListener('click', async () => {
+    await saveSettings({ danmakuArea: Number(b.dataset.dmArea) });
+    renderActivePane(root);
+  }));
+  inner.querySelector('#dm-opacity')?.addEventListener('input', (e) => {
+    const valEl = inner.querySelector('#dm-op-val');
+    if (valEl) valEl.textContent = `${e.target.value}%`;
   });
-  root.querySelector('#sw-rad')?.addEventListener('click', async () => {
-    state.sources.builtinEnabled = state.sources.builtinEnabled || {};
-    state.sources.builtinEnabled.radio = state.sources.builtinEnabled.radio === false;
-    await saveSources();
-    renderSettingsSub(root, params);
-  });
-
-  root.querySelector('#sw-danmaku')?.addEventListener('click', async () => { await saveSettings({ danmakuEnabled: !state.settings.danmakuEnabled }); renderSettingsSub(root, params); });
-  root.querySelectorAll('[data-dm-size]').forEach(b => b.addEventListener('click', async () => { await saveSettings({ danmakuFontSize: Number(b.dataset.dmSize) }); renderSettingsSub(root, params); }));
-  root.querySelectorAll('[data-dm-dens]').forEach(b => b.addEventListener('click', async () => { await saveSettings({ danmakuDensity: Number(b.dataset.dmDens) }); renderSettingsSub(root, params); }));
-  root.querySelectorAll('[data-dm-area]').forEach(b => b.addEventListener('click', async () => { await saveSettings({ danmakuArea: Number(b.dataset.dmArea) }); renderSettingsSub(root, params); }));
-  root.querySelector('#save-dm-btn')?.addEventListener('click', async () => {
+  inner.querySelector('#save-dm-btn')?.addEventListener('click', async () => {
     await saveSettings({
-      danmakuApi: root.querySelector('#dm-api').value.trim(),
-      danmakuBlockKeywords: root.querySelector('#dm-block').value.trim(),
-      danmakuOpacity: Number(root.querySelector('#dm-opacity').value)
+      danmakuApi: inner.querySelector('#dm-api').value.trim(),
+      danmakuBlockKeywords: inner.querySelector('#dm-block').value.trim(),
+      danmakuOpacity: Number(inner.querySelector('#dm-opacity').value)
     });
     showToast('已保存弹幕配置');
   });
+}
 
-  root.querySelector('#imp-url-btn')?.addEventListener('click', async () => {
-    const url = root.querySelector('#imp-url').value.trim();
-    const customName = root.querySelector('#imp-name').value.trim();
+// =========================================================
+// Section 3: 内容源与导入
+// =========================================================
+function renderSourcesHtml() {
+  const jsCount = (state.sources.js || []).filter(s => s.category !== 'live').length;
+  const vodCount = (state.sources.vod || []).length;
+  const liveCount = (state.sources.live || []).length + (state.sources.js || []).filter(s => s.category === 'live').length;
+  const allCount = jsCount + vodCount + liveCount;
+
+  const tabs = [
+    { id: 'import', label: '快捷导入' },
+    { id: 'all', label: `全部源 (${allCount})` },
+    { id: 'js', label: `JS 源 (${jsCount})` },
+    { id: 'vod', label: `VOD 源 (${vodCount})` },
+    { id: 'live', label: `直播源 (${liveCount})` },
+    { id: 'builtin', label: '内置内容' }
+  ];
+
+  let body = '';
+  if (activeSourceTab === 'import') {
+    body = `
+      <div class="set-card">
+        <div class="set-card-head">自动识别导入 · JS / 加密脚本 / VOD / M3U / TXT / Xtream</div>
+        <div class="set-row">
+          <div class="set-row-info"><div class="row-title">自定义名称</div><div class="row-sub">可选，留空自动从脚本或文件名识别</div></div>
+          <div class="set-row-ctrl" style="width:380px;">
+            <input id="imp-name" class="set-input" style="width:100%;" placeholder="名称（可选）" />
+          </div>
+        </div>
+        <div class="set-row">
+          <div class="set-row-info"><div class="row-title">订阅 / 脚本链接</div><div class="row-sub">支持单源链接、来源合集 JSON 与 Xtream 链接</div></div>
+          <div class="set-row-ctrl" style="width:380px;">
+            <input id="imp-url" class="set-input" style="width:100%;" placeholder="https://..." />
+          </div>
+        </div>
+        <div class="set-row">
+          <div class="set-row-info"><div class="row-title">开始导入</div></div>
+          <div class="set-row-ctrl">
+            <button class="btn-primary-pill" id="imp-url-btn">连接并导入</button>
+            <button class="btn-tonal-pill" id="imp-file-btn">从电脑导入文件...</button>
+          </div>
+        </div>
+      </div>
+      ${lastImportLogs.length > 0 ? (() => {
+        const okCount = lastImportLogs.filter(x => x.ok).length;
+        const failCount = lastImportLogs.length - okCount;
+        const shown = importOnlyFail ? lastImportLogs.filter(x => !x.ok) : lastImportLogs;
+        return `
+          <div class="set-card">
+            <div class="set-card-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <span>最近导入日志（成功 ${okCount} · 失败 ${failCount}）</span>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <button class="sort-pill-btn ${importOnlyFail ? 'is-active' : ''}" id="imp-log-fail-toggle">仅看失败</button>
+                <button class="sort-pill-btn" id="imp-log-goto-diag">诊断中心</button>
+                <button class="sort-pill-btn" id="imp-log-clear">收起</button>
+              </div>
+            </div>
+            <div class="inline-log-box">
+              ${shown.length === 0 ? '<div style="font-size:12px;color:var(--text-muted);padding:4px 0;">全部导入成功，无失败记录</div>' : shown.map(l => `
+                <div class="inline-log-row ${l.ok ? '' : 'is-fail'}">
+                  <div style="display:flex;align-items:baseline;gap:8px;min-width:0;flex:1;">
+                    <span class="inline-log-badge ${l.ok ? 'is-ok' : 'is-fail'}">${l.ok ? '成功' : '失败'}</span>
+                    <span style="font-weight:600;color:var(--text-primary);white-space:nowrap;">${escapeHtml(l.name)}</span>
+                    <span style="color:var(--text-secondary);word-break:break-all;">${escapeHtml(l.detail)}</span>
+                  </div>
+                  <span style="font-size:11px;color:var(--text-muted);flex:0 0 auto;">${escapeHtml(l.ts)}</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      })() : ''}
+    `;
+  } else if (activeSourceTab === 'builtin') {
+    const tmdbOn = state.sources.builtinEnabled?.tmdb !== false;
+    const zxOn = state.sources.builtinEnabled?.zhuixin !== false;
+    const podOn = state.sources.builtinEnabled?.podcasts !== false;
+    const radOn = state.sources.builtinEnabled?.radio !== false;
+    body = `
+      <div class="set-card">
+        <div class="set-card-head">内置内容模块</div>
+        <div class="set-row">
+          <div class="set-row-info"><div class="row-title">TMDB 影视资料库</div><div class="row-sub">全球热门电影、剧集、演员与片单海报库</div></div>
+          <div class="set-row-ctrl">
+            <button class="btn-tonal-pill" id="btn-cfg-tmdb" style="height:32px;padding:0 12px;">配置</button>
+            <button class="m3-switch ${tmdbOn ? 'is-on' : ''}" id="sw-tmdb"></button>
+          </div>
+        </div>
+        <div class="set-row">
+          <div class="set-row-info"><div class="row-title">追新日历</div><div class="row-sub">发现页显示影视与新番追新日历</div></div>
+          <button class="m3-switch ${zxOn ? 'is-on' : ''}" id="sw-zx"></button>
+        </div>
+        <div class="set-row">
+          <div class="set-row-info"><div class="row-title">播客</div><div class="row-sub">开启后在发现页浏览并收听播客</div></div>
+          <div class="set-row-ctrl">
+            <button class="btn-tonal-pill" data-cfg-src="builtin_podcasts" style="height:32px;padding:0 12px;">配置</button>
+            <button class="m3-switch ${podOn ? 'is-on' : ''}" id="sw-pod"></button>
+          </div>
+        </div>
+        <div class="set-row">
+          <div class="set-row-info"><div class="row-title">电台</div><div class="row-sub">开启后在发现页浏览并收听全球电台</div></div>
+          <div class="set-row-ctrl">
+            <button class="btn-tonal-pill" data-cfg-src="builtin_radio" style="height:32px;padding:0 12px;">配置</button>
+            <button class="m3-switch ${radOn ? 'is-on' : ''}" id="sw-rad"></button>
+          </div>
+        </div>
+      </div>
+    `;
+  } else {
+    const rawEntries = activeSourceTab === 'all'
+      ? [
+          ...(state.sources.js || []).filter(s => s.category !== 'live').map(s => ({ bucket: 'js', src: s })),
+          ...(state.sources.vod || []).map(s => ({ bucket: 'vod', src: s })),
+          ...(state.sources.js || []).filter(s => s.category === 'live').map(s => ({ bucket: 'js', src: s })),
+          ...(state.sources.live || []).map(s => ({ bucket: 'live', src: s }))
+        ]
+      : activeSourceTab === 'js'
+        ? (state.sources.js || []).filter(s => s.category !== 'live').map(s => ({ bucket: 'js', src: s }))
+        : activeSourceTab === 'vod'
+          ? (state.sources.vod || []).map(s => ({ bucket: 'vod', src: s }))
+          : [
+              ...(state.sources.js || []).filter(s => s.category === 'live').map(s => ({ bucket: 'js', src: s })),
+              ...(state.sources.live || []).map(s => ({ bucket: 'live', src: s }))
+            ];
+    const srcSortKey = `src:${activeSourceTab}`;
+    const srcSortPref = getSourceSortPref(srcSortKey);
+    const manualOrder = Array.isArray(srcSortPref.order)
+      ? srcSortPref.order
+      : (activeSourceTab === 'all' ? state.settings.allSourceOrder : []);
+    const entries = sortSourcesList(
+      rawEntries.map(e => ({ ...e, id: e.src.id, name: e.src.customName || e.src.name, data: e.src })),
+      srcSortKey,
+      manualOrder
+    );
+    const targetLabel = state.space === 'primary' ? '移至第二空间' : '移至第一空间';
+    body = `
+      ${entries.length > 0 ? `
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${(activeSourceTab === 'js' || activeSourceTab === 'all') ? `<button class="btn-tonal-pill" id="src-normalize-all">整理去重</button>` : ''}
+            ${activeSourceTab !== 'live' ? `<button class="btn-tonal-pill" id="src-health-all">源健康体检</button>` : ''}
+            <button class="btn-tonal-pill" id="src-update-all">一键更新远程源</button>
+            ${activeSourceTab !== 'live' ? `<button class="btn-tonal-pill" id="src-disable-bad">一键停用异常源</button>` : ''}
+            <button class="btn-tonal-pill" id="src-enable-all">一键开启全部</button>
+            <button class="btn-tonal-pill" id="src-disable-all">一键关闭全部</button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:2px 2px;">
+          <div class="sort-toolbar-mini">
+            <span style="font-size:12px;color:var(--text-muted);margin-right:2px;">排序：</span>
+            ${[['latency', '按延迟'], ['name', '按名称'], ['imported', '按导入时间']].map(([m, l]) =>
+              `<button class="sort-pill-btn ${srcSortPref.mode === m ? 'is-active' : ''}" data-set-sort="${m}">${l}</button>`
+            ).join('')}
+            <button class="sort-pill-btn ${srcSortPref.abnormalBottom ? 'is-active' : ''}" id="set-abnormal-bottom">异常源置底</button>
+          </div>
+          <span style="font-size:11.5px;color:var(--text-muted);">按住左侧 ⋮⋮ 可随时拖动排序</span>
+        </div>
+      ` : ''}
+      ${lastHealthLogs.length > 0 && activeSourceTab !== 'live' ? (() => {
+        const okCount = lastHealthLogs.filter(x => x.ok).length;
+        const failCount = lastHealthLogs.length - okCount;
+        const shown = healthOnlyFail ? lastHealthLogs.filter(x => !x.ok) : lastHealthLogs;
+        return `
+          <div class="set-card">
+            <div class="set-card-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <span>最近体检日志（可用 ${okCount} · 异常 ${failCount}）</span>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <button class="sort-pill-btn ${healthOnlyFail ? 'is-active' : ''}" id="hlth-log-fail-toggle">仅看异常</button>
+                <button class="sort-pill-btn" id="hlth-log-goto-diag">诊断中心</button>
+                <button class="sort-pill-btn" id="hlth-log-clear">收起</button>
+              </div>
+            </div>
+            <div class="inline-log-box">
+              ${shown.length === 0 ? '<div style="font-size:12px;color:var(--text-muted);padding:4px 0;">全部检测通过，无异常源</div>' : shown.map(l => `
+                <div class="inline-log-row ${l.ok ? '' : 'is-fail'}">
+                  <div style="display:flex;align-items:baseline;gap:8px;min-width:0;flex:1;">
+                    <span class="inline-log-badge ${l.ok ? 'is-ok' : 'is-fail'}">${l.ok ? '可用' : '异常'}</span>
+                    <span style="font-weight:600;color:var(--text-primary);white-space:nowrap;">${escapeHtml(l.name)}</span>
+                    <span style="color:var(--text-secondary);word-break:break-all;">${escapeHtml(l.ok ? `${l.ms}ms` : l.reason)}</span>
+                  </div>
+                  <span style="font-size:11px;color:var(--text-muted);flex:0 0 auto;">${escapeHtml(l.ts)}</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      })() : ''}
+      ${entries.length > 0 ? `
+        <div class="set-card" id="set-src-list" data-sort-key="${escapeAttr(srcSortKey)}">
+          ${entries.map(({ bucket, src: s }) => {
+            const on = s.enabled !== false;
+            const pinned = isSourcePinned(s.id);
+            const abnormal = isSourceAbnormal({ data: s });
+            const isBlurred = Array.isArray(state.settings.blurSourceIds) && state.settings.blurSourceIds.includes(s.id);
+            const hasLogin = !!(bucket === 'js' && s.code && /\blogin\s*\(/i.test(s.code));
+            const checkInfo = s.lastCheck ? (s.lastCheck.ok ? ` · 可用 ${s.lastCheck.ms}ms` : ` · 异常`) : '';
+            const typeTag = activeSourceTab === 'all' ? (s.category === 'live' || bucket === 'live' ? '直播 · ' : `${bucket.toUpperCase()} · `) : '';
+            const iconHtml = renderSourceIconHtml({ id: s.id, icon: s.customIcon || s.icon || '' }, 32);
+            return `
+              <div class="set-src-row" data-set-src-drag="${escapeAttr(s.id)}" draggable="true" style="${abnormal ? 'opacity:0.65;' : ''}">
+                <span class="folder-drag-handle" title="按住拖动排序">⋮⋮</span>
+                ${iconHtml}
+                <div class="set-row-info">
+                  <div class="row-title" style="display:flex;align-items:center;gap:6px;">
+                    ${pinned ? `<span style="font-size:11px;color:var(--accent-primary);" title="固定置顶">📌</span>` : ''}
+                    <span>${escapeHtml(s.customName || s.name)}</span>
+                    ${abnormal ? `<span class="inline-log-badge is-fail">异常</span>` : (s.lastCheck?.ok ? `<span class="inline-log-badge is-ok">${s.lastCheck.ms}ms</span>` : '')}
+                  </div>
+                  <div class="row-sub" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(typeTag + (s.url || (bucket === 'js' && s.category === 'live' ? '直播脚本' : '本地导入')) + checkInfo)}</div>
+                </div>
+                <div class="set-src-actions">
+                  <button class="btn-tonal-pill" data-set-src-pin="${escapeAttr(s.id)}" style="height:28px;padding:0 10px;font-size:11.5px;${pinned ? 'background:var(--accent-tint);color:var(--accent-primary);' : ''}">${pinned ? '已置顶' : '置顶'}</button>
+                  ${hasLogin ? `<button class="btn-tonal-pill" data-login-src="${escapeAttr(s.id)}" style="height:28px;padding:0 10px;font-size:11.5px;">登录</button>` : ''}
+                  ${bucket === 'js' ? `<button class="btn-tonal-pill" data-cfg-src="${escapeAttr(s.id)}" style="height:28px;padding:0 10px;font-size:11.5px;">配置</button>` : ''}
+                  <button class="btn-tonal-pill ${isBlurred ? 'is-active' : ''}" data-blur-src="${escapeAttr(s.id)}" style="height:28px;padding:0 10px;font-size:11.5px;${isBlurred ? 'background:var(--accent-tint);color:var(--accent-primary);' : ''}">${isBlurred ? '已模糊' : '模糊'}</button>
+                  ${bucket === 'js' ? `<button class="btn-tonal-pill" data-clrcache-src="${escapeAttr(s.id)}" style="height:28px;padding:0 10px;font-size:11.5px;">清数据</button>` : ''}
+                  ${s.url ? `<button class="btn-tonal-pill" data-upd-bucket="${bucket}" data-upd-id="${escapeAttr(s.id)}" style="height:28px;padding:0 10px;font-size:11.5px;">更新</button>` : ''}
+                  <button class="btn-tonal-pill" data-ren-bucket="${bucket}" data-ren-id="${escapeAttr(s.id)}" style="height:28px;padding:0 10px;font-size:11.5px;">改名</button>
+                  <button class="btn-tonal-pill" data-move-bucket="${bucket}" data-move-id="${escapeAttr(s.id)}" style="height:28px;padding:0 10px;font-size:11.5px;">${targetLabel}</button>
+                  <button class="m3-switch ${on ? 'is-on' : ''}" data-tog-bucket="${bucket}" data-tog-id="${escapeAttr(s.id)}" style="transform:scale(0.8);"></button>
+                  <button class="btn-tonal-pill" data-del-bucket="${bucket}" data-del-id="${escapeAttr(s.id)}" style="height:28px;padding:0 10px;font-size:11.5px;color:var(--accent-danger);">删除</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : `<div class="empty-state"><div class="empty-title">暂无此类内容源</div><div class="empty-sub">可在「快捷导入」中添加链接或本地文件</div></div>`}
+    `;
+  }
+
+  return `
+    <div class="set-pane-head">
+      <h1 class="set-pane-title">内容源与导入</h1>
+      <button class="btn-tonal-pill" id="src-open-folder-mgr" style="height:32px;font-size:12px;">管理分类收纳</button>
+    </div>
+    <div class="set-subtabs">
+      ${tabs.map(t => `<button class="set-subtab ${activeSourceTab === t.id ? 'is-active' : ''}" data-src-tab="${t.id}">${t.label}</button>`).join('')}
+    </div>
+    ${body}
+  `;
+}
+
+function bindSourcesEvents(root, inner) {
+  inner.querySelector('#src-open-folder-mgr')?.addEventListener('click', () => openFolderManagerModal());
+  inner.querySelectorAll('[data-src-tab]').forEach(btn => btn.addEventListener('click', () => {
+    activeSourceTab = btn.dataset.srcTab;
+    renderActivePane(root, false);
+  }));
+
+  inner.querySelector('#btn-cfg-tmdb')?.addEventListener('click', () => {
+    activeSection = 'data';
+    root.querySelectorAll('[data-set-nav]').forEach(x => x.classList.toggle('is-active', x.dataset.setNav === 'data'));
+    renderActivePane(root, false);
+  });
+  inner.querySelector('#sw-tmdb')?.addEventListener('click', async () => {
+    state.sources.builtinEnabled = state.sources.builtinEnabled || {};
+    const nextOn = state.sources.builtinEnabled.tmdb === false;
+    state.sources.builtinEnabled.tmdb = nextOn;
+    if (!nextOn && state.settings.homeSourceId === 'tmdb') {
+      const firstNext = getAllHomeSources()[0]?.id || 'zhuixin';
+      await saveSettings({ homeSourceId: firstNext });
+    }
+    invalidateDiscoverCache();
+    await saveSources();
+    renderActivePane(root);
+  });
+  inner.querySelector('#sw-zx')?.addEventListener('click', async () => {
+    state.sources.builtinEnabled = state.sources.builtinEnabled || {};
+    state.sources.builtinEnabled.zhuixin = state.sources.builtinEnabled.zhuixin === false;
+    await saveSources();
+    renderActivePane(root);
+  });
+  inner.querySelector('#sw-pod')?.addEventListener('click', async () => {
+    state.sources.builtinEnabled = state.sources.builtinEnabled || {};
+    state.sources.builtinEnabled.podcasts = state.sources.builtinEnabled.podcasts === false;
+    await saveSources();
+    renderActivePane(root);
+  });
+  inner.querySelector('#sw-rad')?.addEventListener('click', async () => {
+    state.sources.builtinEnabled = state.sources.builtinEnabled || {};
+    state.sources.builtinEnabled.radio = state.sources.builtinEnabled.radio === false;
+    await saveSources();
+    renderActivePane(root);
+  });
+
+  const pushImportLog = (ok, name, detail) => {
+    const ts = new Date().toTimeString().slice(0, 8);
+    lastImportLogs.unshift({ ts, ok, name, detail });
+    logDiag(ok ? 'info' : 'error', 'import', `${name} · ${ok ? '成功' : '失败'}：${detail}`);
+  };
+
+  inner.querySelector('#imp-log-fail-toggle')?.addEventListener('click', () => { importOnlyFail = !importOnlyFail; renderActivePane(root); });
+  inner.querySelector('#imp-log-clear')?.addEventListener('click', () => { lastImportLogs = []; renderActivePane(root); });
+  inner.querySelector('#imp-log-goto-diag')?.addEventListener('click', () => {
+    diagFilter = 'import';
+    activeSection = 'data';
+    root.querySelectorAll('[data-set-nav]').forEach(x => x.classList.toggle('is-active', x.dataset.setNav === 'data'));
+    renderActivePane(root, false);
+  });
+  inner.querySelector('#hlth-log-fail-toggle')?.addEventListener('click', () => { healthOnlyFail = !healthOnlyFail; renderActivePane(root); });
+  inner.querySelector('#hlth-log-clear')?.addEventListener('click', () => { lastHealthLogs = []; renderActivePane(root); });
+  inner.querySelector('#hlth-log-goto-diag')?.addEventListener('click', () => {
+    diagFilter = 'health';
+    activeSection = 'data';
+    root.querySelectorAll('[data-set-nav]').forEach(x => x.classList.toggle('is-active', x.dataset.setNav === 'data'));
+    renderActivePane(root, false);
+  });
+
+  inner.querySelector('#imp-url-btn')?.addEventListener('click', async () => {
+    const url = inner.querySelector('#imp-url').value.trim();
+    const customName = inner.querySelector('#imp-name').value.trim();
     if (!url) return showToast('请输入链接');
     const report = { added: [], updated: [], failed: [] };
     showImportProgressModal(1, 1, url);
@@ -624,15 +934,17 @@ export async function renderSettingsSub(root, params) {
       if (detected === 'xtream') {
         const xtream = parseXtreamUrl(url);
         const name = customName || new URL(url).host;
-        state.sources.live.push({ id: `live_${Date.now()}`, name, url, xtream, enabled: true });
+        state.sources.live.push({ id: `live_${Date.now()}`, name, url, xtream, enabled: true, importedAt: Date.now() });
         report.added.push(`${name} (Xtream)`);
+        pushImportLog(true, name, '新增 Xtream 直播源');
       } else {
         const res = await callHost('http.request', { url, method: 'GET', proxyUrl: state.settings.httpProxy || undefined });
         if (!res?.ok) throw new Error(`HTTP ${res?.status || 0}`);
         const collectionItems = tryParseCollection(res.body);
         if (collectionItems) {
+          pushImportLog(true, customName || '订阅合集', `识别到 ${collectionItems.length} 个源，等待确认导入`);
           document.getElementById('modal-root').innerHTML = '';
-          openCollectionImportModal(collectionItems, () => popRoute());
+          openCollectionImportModal(collectionItems, () => renderActivePane(root));
           return;
         }
         const type = detectImportType(res.body, url);
@@ -640,30 +952,40 @@ export async function renderSettingsSub(root, params) {
         const fallbackName = customName || url.split('/').pop()?.split('?')[0]?.replace(extRe, '') || '未命名源';
         if (type === 'js') {
           const info = await inspectAndNormalizeJsSource(res.body, fallbackName, url);
-          const r = upsertJsSource({ ...info, name: customName || info.name });
-          if (r.action === 'updated') report.updated.push(`${r.name}（覆盖旧源：${r.replacedName}）`);
-          else report.added.push(`${r.name} (${info.category === 'live' ? '直播脚本' : 'JS'})`);
+          const r = upsertJsSource({ ...info, name: customName || info.name, importedAt: Date.now() });
+          if (r.action === 'updated') {
+            report.updated.push(`${r.name}（覆盖旧源：${r.replacedName}）`);
+            pushImportLog(true, r.name, `更新覆盖旧源（${r.replacedName}）`);
+          } else {
+            report.added.push(`${r.name} (${info.category === 'live' ? '直播脚本' : 'JS'})`);
+            pushImportLog(true, r.name, `新增 ${info.category === 'live' ? '直播脚本' : 'JS 源'}`);
+          }
         } else {
           const existing = state.sources[type].find(s => s.url === url || s.name === fallbackName);
           if (existing) {
             existing.content = type === 'live' ? res.body : existing.content;
             existing.enabled = true;
+            existing.importedAt = Date.now();
             report.updated.push(`${fallbackName} (${type.toUpperCase()})`);
+            pushImportLog(true, fallbackName, `更新 ${type.toUpperCase()} 源`);
           } else {
-            state.sources[type].push({ id: `${type}_${Date.now()}`, name: fallbackName, url, content: type === 'live' ? res.body : undefined, enabled: true });
+            state.sources[type].push({ id: `${type}_${Date.now()}`, name: fallbackName, url, content: type === 'live' ? res.body : undefined, enabled: true, importedAt: Date.now() });
             report.added.push(`${fallbackName} (${type.toUpperCase()})`);
+            pushImportLog(true, fallbackName, `新增 ${type.toUpperCase()} 源`);
           }
         }
       }
       invalidateDiscoverCache();
       await saveSources();
     } catch (e) {
-      report.failed.push({ file: url, reason: e.message || '请求或解析失败' });
+      const reason = e.message || '请求或解析失败';
+      report.failed.push({ file: url, reason });
+      pushImportLog(false, customName || url, reason);
     }
-    showImportReportModal(report, () => popRoute());
+    showImportReportModal(report, () => renderActivePane(root));
   });
 
-  root.querySelector('#imp-file-btn')?.addEventListener('click', async () => {
+  inner.querySelector('#imp-file-btn')?.addEventListener('click', async () => {
     const files = await callHost('dialog.openFile', { filter: '脚本 / M3U / TXT|*.js;*.enc;*.m3u;*.m3u8;*.txt|All Files|*.*', multi: true });
     if (!files || files.length === 0) return;
     const report = { added: [], updated: [], failed: [] };
@@ -676,37 +998,46 @@ export async function renderSettingsSub(root, params) {
         const cleanName = f.name.replace(extRe, '');
         if (type === 'js') {
           const info = await inspectAndNormalizeJsSource(f.content, cleanName);
-          const r = upsertJsSource(info);
-          if (r.action === 'updated') report.updated.push(`${r.name}（${f.name} 覆盖同 ID 源：${r.replacedName}）`);
-          else report.added.push(`${r.name} (${info.category === 'live' ? '直播脚本' : 'JS'})`);
+          const r = upsertJsSource({ ...info, importedAt: Date.now() });
+          if (r.action === 'updated') {
+            report.updated.push(`${r.name}（${f.name} 覆盖同 ID 源：${r.replacedName}）`);
+            pushImportLog(true, r.name, `${f.name} 覆盖更新（原：${r.replacedName}）`);
+          } else {
+            report.added.push(`${r.name} (${info.category === 'live' ? '直播脚本' : 'JS'})`);
+            pushImportLog(true, r.name, `从 ${f.name} 导入成功`);
+          }
         } else {
           const existing = state.sources[type].find(s => s.name === cleanName);
           if (existing) {
             existing.content = f.content;
             existing.enabled = true;
+            existing.importedAt = Date.now();
             report.updated.push(`${cleanName} (${f.name})`);
+            pushImportLog(true, cleanName, `${f.name} 覆盖更新`);
           } else {
             state.sources[type].push({
               id: `${type}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
               name: cleanName,
               content: f.content,
-              enabled: true
+              enabled: true,
+              importedAt: Date.now()
             });
             report.added.push(`${cleanName} (${type.toUpperCase()})`);
+            pushImportLog(true, cleanName, `从 ${f.name} 导入 ${type.toUpperCase()} 成功`);
           }
         }
       } catch (e) {
-        report.failed.push({ file: f.name, reason: e.message || '格式错误或解密失败' });
+        const reason = e.message || '格式错误或解密失败';
+        report.failed.push({ file: f.name, reason });
+        pushImportLog(false, f.name, reason);
       }
     }
     invalidateDiscoverCache();
     await saveSources();
-    showImportReportModal(report, () => {
-      if (report.added.length > 0 || report.updated.length > 0) popRoute();
-    });
+    showImportReportModal(report, () => renderActivePane(root));
   });
 
-  root.querySelector('#src-normalize-all')?.addEventListener('click', async () => {
+  inner.querySelector('#src-normalize-all')?.addEventListener('click', async () => {
     showToast('正在整理加密源并去重...');
     const deduped = [];
     const seen = new Set();
@@ -728,40 +1059,148 @@ export async function renderSettingsSub(root, params) {
     invalidateDiscoverCache();
     await saveSources();
     showToast(`整理完成，共 ${deduped.length} 个独立源`);
-    renderSettingsSub(root, params);
+    renderActivePane(root);
   });
 
-  root.querySelector('#src-health-all')?.addEventListener('click', async () => {
-    showToast(`正在并发体检 ${state.sources[subId].length} 个源...`);
-    await Promise.all(state.sources[subId].map(s => checkSourceHealth(subId, s)));
-    await saveSources();
-    renderSettingsSub(root, params);
+  const srcSortKey = `src:${activeSourceTab}`;
+  const curSrcPref = getSourceSortPref(srcSortKey);
+  inner.querySelectorAll('[data-set-sort]').forEach(btn => btn.addEventListener('click', async () => {
+    const mode = btn.dataset.setSort;
+    const nextMode = curSrcPref.mode === mode ? 'manual' : mode;
+    await setSourceSortPref(srcSortKey, { mode: nextMode });
+    renderActivePane(root);
+  }));
+  inner.querySelector('#set-abnormal-bottom')?.addEventListener('click', async () => {
+    await setSourceSortPref(srcSortKey, { abnormalBottom: !curSrcPref.abnormalBottom });
+    renderActivePane(root);
   });
-  root.querySelector('#src-update-all')?.addEventListener('click', async () => {
-    const remotes = state.sources[subId].filter(s => s.url);
+  inner.querySelectorAll('[data-set-src-pin]').forEach(btn => btn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const nowPinned = await togglePinSource(btn.dataset.setSrcPin);
+    showToast(nowPinned ? '已固定置顶' : '已取消置顶');
+    renderActivePane(root);
+  }));
+
+  let dragSetSrcId = null;
+  inner.querySelectorAll('[data-set-src-drag]').forEach(row => {
+    const sid = row.dataset.setSrcDrag;
+    row.addEventListener('dragstart', () => { dragSetSrcId = sid; row.style.opacity = '0.45'; });
+    row.addEventListener('dragend', () => { dragSetSrcId = null; row.style.opacity = ''; });
+    row.addEventListener('dragover', (e) => { e.preventDefault(); });
+    row.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      if (!dragSetSrcId || dragSetSrcId === sid) return;
+      const orderedIds = [...inner.querySelectorAll('[data-set-src-drag]')].map(el => el.dataset.setSrcDrag);
+      const from = orderedIds.indexOf(dragSetSrcId);
+      const to = orderedIds.indexOf(sid);
+      if (from >= 0 && to >= 0) {
+        orderedIds.splice(from, 1);
+        orderedIds.splice(to, 0, dragSetSrcId);
+        await setSourceSortPref(srcSortKey, { mode: 'manual', order: orderedIds });
+        if (activeSourceTab === 'all') await saveSettings({ allSourceOrder: orderedIds });
+        renderActivePane(root);
+      }
+    });
+  });
+
+  const getHealthCandidates = () => {
+    if (activeSourceTab === 'all') {
+      return [
+        ...(state.sources.js || []).filter(s => s.category !== 'live').map(s => ({ bucket: 'js', src: s })),
+        ...(state.sources.vod || []).map(s => ({ bucket: 'vod', src: s }))
+      ];
+    }
+    const b = activeSourceTab === 'live' ? 'live' : activeSourceTab;
+    return (state.sources[b] || []).map(s => ({ bucket: b, src: s }));
+  };
+  const getActionCandidates = () => {
+    if (activeSourceTab === 'all') {
+      return [
+        ...(state.sources.js || []).map(s => ({ bucket: 'js', src: s })),
+        ...(state.sources.vod || []).map(s => ({ bucket: 'vod', src: s })),
+        ...(state.sources.live || []).map(s => ({ bucket: 'live', src: s }))
+      ];
+    }
+    if (activeSourceTab === 'js') {
+      return (state.sources.js || []).filter(s => s.category !== 'live').map(s => ({ bucket: 'js', src: s }));
+    }
+    if (activeSourceTab === 'vod') {
+      return (state.sources.vod || []).map(s => ({ bucket: 'vod', src: s }));
+    }
+    return [
+      ...(state.sources.js || []).filter(s => s.category === 'live').map(s => ({ bucket: 'js', src: s })),
+      ...(state.sources.live || []).map(s => ({ bucket: 'live', src: s }))
+    ];
+  };
+
+  inner.querySelector('#src-health-all')?.addEventListener('click', async () => {
+    const list = getHealthCandidates();
+    showToast(`正在并发体检 ${list.length} 个源...`);
+    lastHealthLogs = [];
+    await Promise.all(list.map(async ({ bucket, src: s }) => {
+      const res = await checkSourceHealth(bucket, s);
+      const sName = s.customName || s.name || s.id;
+      const ts = new Date().toTimeString().slice(0, 8);
+      if (res?.ok) {
+        lastHealthLogs.push({ ts, ok: true, name: sName, ms: res.ms || 0, reason: '' });
+        logDiag('info', 'health', `${sName} · 可用 (${res.ms || 0}ms)`);
+      } else {
+        const reason = res?.error || s.lastCheck?.error || '连接或解析失败';
+        lastHealthLogs.push({ ts, ok: false, name: sName, ms: 0, reason });
+        logDiag('error', 'health', `${sName} · 异常：${reason}`);
+      }
+    }));
+    lastHealthLogs.sort((a, b) => Number(a.ok) - Number(b.ok));
+    await saveSources();
+    const okN = lastHealthLogs.filter(x => x.ok).length;
+    showToast(`体检完成：可用 ${okN}/${lastHealthLogs.length}`);
+    renderActivePane(root);
+  });
+  inner.querySelector('#src-update-all')?.addEventListener('click', async () => {
+    const remotes = getActionCandidates().filter(x => x.src.url);
     if (remotes.length === 0) return showToast('没有可更新的远程源');
     let ok = 0;
-    for (const s of remotes) {
-      try { await updateRemoteSource(subId, s); ok++; } catch { }
+    for (const { bucket, src: s } of remotes) {
+      try { await updateRemoteSource(bucket, s); ok++; } catch { }
     }
     await saveSources();
     showToast(`已更新 ${ok}/${remotes.length} 个源`);
-    renderSettingsSub(root, params);
+    renderActivePane(root);
   });
-  root.querySelector('#src-disable-bad')?.addEventListener('click', async () => {
+  inner.querySelector('#src-disable-bad')?.addEventListener('click', async () => {
     let n = 0;
-    for (const s of state.sources[subId]) {
+    for (const { src: s } of getHealthCandidates()) {
       if (s.lastCheck && !s.lastCheck.ok && s.enabled !== false) { s.enabled = false; n++; }
     }
+    invalidateDiscoverCache();
     await saveSources();
     showToast(`已停用 ${n} 个异常源`);
-    renderSettingsSub(root, params);
+    renderActivePane(root);
+  });
+  inner.querySelector('#src-enable-all')?.addEventListener('click', async () => {
+    let n = 0;
+    for (const { src: s } of getActionCandidates()) {
+      if (s.enabled === false) { s.enabled = true; n++; }
+    }
+    if (n === 0) return showToast('当前列表所有源均已开启');
+    invalidateDiscoverCache();
+    await saveSources();
+    showToast(`已开启 ${n} 个内容源`);
+  });
+  inner.querySelector('#src-disable-all')?.addEventListener('click', async () => {
+    let n = 0;
+    for (const { src: s } of getActionCandidates()) {
+      if (s.enabled !== false) { s.enabled = false; n++; }
+    }
+    if (n === 0) return showToast('当前列表所有源均已关闭');
+    invalidateDiscoverCache();
+    await saveSources();
+    showToast(`已关闭 ${n} 个内容源`);
   });
 
   const findSrc = (bucket, id) => (state.sources[bucket] || []).find(x => x.id === id);
-
-  root.querySelectorAll('[data-cfg-src]').forEach(b => b.addEventListener('click', () => openSourceConfigModal(b.dataset.cfgSrc)));
-  root.querySelectorAll('[data-login-src]').forEach(b => b.addEventListener('click', async () => {
+  inner.querySelectorAll('[data-cfg-src]').forEach(b => b.addEventListener('click', () => openSourceConfigModal(b.dataset.cfgSrc)));
+  inner.querySelectorAll('[data-login-src]').forEach(b => b.addEventListener('click', async () => {
     const s = findSrc('js', b.dataset.loginSrc);
     if (!s) return;
     try {
@@ -770,14 +1209,14 @@ export async function renderSettingsSub(root, params) {
       showToast(r?.account ? `已登录：${r.account}` : '登录完成');
     } catch (e) { showToast(`登录失败：${e.message}`); }
   }));
-  root.querySelectorAll('[data-blur-src]').forEach(b => b.addEventListener('click', async () => {
+  inner.querySelectorAll('[data-blur-src]').forEach(b => b.addEventListener('click', async () => {
     const id = b.dataset.blurSrc;
     const cur = new Set(state.settings.blurSourceIds || []);
     if (cur.has(id)) cur.delete(id); else cur.add(id);
     await saveSettings({ blurSourceIds: [...cur] });
-    renderSettingsSub(root, params);
+    renderActivePane(root);
   }));
-  root.querySelectorAll('[data-clrcache-src]').forEach(b => b.addEventListener('click', () => {
+  inner.querySelectorAll('[data-clrcache-src]').forEach(b => b.addEventListener('click', () => {
     const id = b.dataset.clrcacheSrc;
     const prefix = `wb_ss_${id}_`;
     let n = 0;
@@ -787,24 +1226,24 @@ export async function renderSettingsSub(root, params) {
     }
     showToast(`已清理该源 ${n} 项本地会话/缓存数据`);
   }));
-  root.querySelectorAll('[data-tog-id]').forEach(b => b.addEventListener('click', async () => {
+  inner.querySelectorAll('[data-tog-id]').forEach(b => b.addEventListener('click', async () => {
     const s = findSrc(b.dataset.togBucket, b.dataset.togId);
-    if (s) { s.enabled = s.enabled === false; invalidateDiscoverCache(); await saveSources(); renderSettingsSub(root, params); }
+    if (s) { s.enabled = s.enabled === false; invalidateDiscoverCache(); await saveSources(); renderActivePane(root); }
   }));
-  root.querySelectorAll('[data-ren-id]').forEach(b => b.addEventListener('click', async () => {
+  inner.querySelectorAll('[data-ren-id]').forEach(b => b.addEventListener('click', async () => {
     const s = findSrc(b.dataset.renBucket, b.dataset.renId);
     if (!s) return;
     const next = window.prompt('修改名称', s.customName || s.name);
-    if (next !== null && next.trim()) { s.customName = next.trim(); await saveSources(); renderSettingsSub(root, params); }
+    if (next !== null && next.trim()) { s.customName = next.trim(); await saveSources(); renderActivePane(root); }
   }));
-  root.querySelectorAll('[data-upd-id]').forEach(b => b.addEventListener('click', async () => {
+  inner.querySelectorAll('[data-upd-id]').forEach(b => b.addEventListener('click', async () => {
     const bucket = b.dataset.updBucket;
     const s = findSrc(bucket, b.dataset.updId);
     if (!s) return;
-    try { await updateRemoteSource(bucket, s); await saveSources(); showToast('更新成功'); renderSettingsSub(root, params); }
+    try { await updateRemoteSource(bucket, s); await saveSources(); showToast('更新成功'); renderActivePane(root); }
     catch (e) { showToast(e.message); }
   }));
-  root.querySelectorAll('[data-move-id]').forEach(btn => btn.addEventListener('click', async () => {
+  inner.querySelectorAll('[data-move-id]').forEach(btn => btn.addEventListener('click', async () => {
     const bucket = btn.dataset.moveBucket;
     const list = state.sources[bucket] || [];
     const idx = list.findIndex(x => x.id === btn.dataset.moveId);
@@ -818,9 +1257,9 @@ export async function renderSettingsSub(root, params) {
     targetSources[bucket].push(moved);
     await callHost('storage.set', { key: 'sources', value: JSON.stringify(targetSources), space: targetSpace });
     showToast(`已将「${moved.customName || moved.name}」移至${targetSpace === 'second' ? '第二空间' : '第一空间'}`);
-    renderSettingsSub(root, params);
+    renderActivePane(root);
   }));
-  root.querySelectorAll('[data-del-id]').forEach(btn => btn.addEventListener('click', async () => {
+  inner.querySelectorAll('[data-del-id]').forEach(btn => btn.addEventListener('click', async () => {
     const bucket = btn.dataset.delBucket;
     const list = state.sources[bucket] || [];
     const idx = list.findIndex(x => x.id === btn.dataset.delId);
@@ -828,28 +1267,142 @@ export async function renderSettingsSub(root, params) {
     list.splice(idx, 1);
     invalidateDiscoverCache();
     await saveSources();
-    renderSettingsSub(root, params);
+    renderActivePane(root);
   }));
+}
 
-  root.querySelector('#save-tmdb-btn')?.addEventListener('click', async () => {
+// =========================================================
+// Section 4: 服务与数据
+// =========================================================
+function renderDataHtml() {
+  const logs = getDiagLogs();
+  return `
+    <div class="set-pane-head">
+      <h1 class="set-pane-title">服务与数据</h1>
+      <span class="set-pane-sub">TMDB 代理网关、缓存清理、备份与诊断</span>
+    </div>
+
+    <div class="set-card">
+      <div class="set-card-head">TMDB 服务与网络代理</div>
+      <div class="set-row">
+        <div class="set-row-info"><div class="row-title">TMDB API Key</div><div class="row-sub">可选，留空默认走内置网关</div></div>
+        <div class="set-row-ctrl" style="width:360px;"><input id="tmdb-key" class="set-input" style="width:100%;" value="${escapeAttr(state.settings.tmdbApiKey)}" placeholder="可选：个人 TMDB v3 Key" /></div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info"><div class="row-title">TMDB 服务地址</div></div>
+        <div class="set-row-ctrl" style="width:360px;"><input id="tmdb-proxy" class="set-input" style="width:100%;" value="${escapeAttr(state.settings.tmdbProxy)}" placeholder="https://tmdb.quswer.com" /></div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info"><div class="row-title">海报镜像地址</div></div>
+        <div class="set-row-ctrl" style="width:360px;"><input id="tmdb-mirror" class="set-input" style="width:100%;" value="${escapeAttr(state.settings.tmdbPosterMirror || '')}" placeholder="https://image.tmdb.org/t/p" /></div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info"><div class="row-title">全局默认 EPG</div><div class="row-sub">XMLTV 节目单地址</div></div>
+        <div class="set-row-ctrl" style="width:360px;"><input id="global-epg" class="set-input" style="width:100%;" value="${escapeAttr(state.settings.globalEpgUrl || '')}" placeholder="https://.../epg.xml（留空关闭）" /></div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info"><div class="row-title">HTTP 代理地址</div><div class="row-sub">留空自动检测系统与本地代理</div></div>
+        <div class="set-row-ctrl" style="width:360px;">
+          <input id="http-proxy" class="set-input" style="flex:1;" value="${escapeAttr(state.settings.httpProxy)}" placeholder="http://127.0.0.1:7890" />
+          <button class="btn-primary-pill" id="save-tmdb-btn" style="height:34px;padding:0 18px;">保存配置</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="set-card">
+      <div class="set-card-head">记录与缓存</div>
+      <div class="set-row">
+        <div class="set-row-info"><div class="row-title">浏览与观看记录</div><div class="row-sub">关闭后不再记录新的观看历史</div></div>
+        <button class="m3-switch ${state.settings.historyEnabled ? 'is-on' : ''}" id="sw-history-en"></button>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info"><div class="row-title">接口缓存</div><div class="row-sub">当前时效：${state.settings.apiCacheMinutes} 分钟</div></div>
+        <button class="btn-tonal-pill" id="clr-api-cache" style="height:32px;padding:0 14px;font-size:12px;">清理接口缓存</button>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info"><div class="row-title">图片与网页磁盘缓存</div><div class="row-sub" id="img-cache-usage">磁盘已用 ${cachedDiskUsageMb ?? 0} MB</div></div>
+        <button class="btn-tonal-pill" id="clr-img-cache" style="height:32px;padding:0 14px;font-size:12px;">清理磁盘缓存</button>
+      </div>
+    </div>
+
+    <div class="set-card">
+      <div class="set-card-head">备份与存储</div>
+      <div class="set-row">
+        <div class="set-row-info"><div class="row-title">备份导出与恢复</div><div class="row-sub">备份当前空间的设置、内容源、收藏与历史</div></div>
+        <div class="set-row-ctrl">
+          <button class="btn-tonal-pill" id="bk-export" style="height:32px;padding:0 12px;font-size:12px;">导出备份</button>
+          <button class="btn-tonal-pill" id="bk-merge" style="height:32px;padding:0 12px;font-size:12px;">合并恢复</button>
+          <button class="btn-tonal-pill" id="bk-import" style="height:32px;padding:0 12px;font-size:12px;color:var(--accent-danger);">覆盖恢复</button>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">离线下载目录</div>
+          <div class="row-sub">${escapeHtml(state.hostPaths.downloadDir)}</div>
+        </div>
+        <button class="btn-tonal-pill" id="bk-dldir" style="height:32px;padding:0 14px;font-size:12px;">更改目录</button>
+      </div>
+    </div>
+
+    <div class="set-card">
+      <div class="set-card-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span>诊断日志 (${logs.length} 条)</span>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          ${[['all', '全部'], ['import', '导入'], ['health', '体检'], ['play', '播放'], ['error', '仅失败']].map(([k, l]) =>
+            `<button class="sort-pill-btn ${diagFilter === k ? 'is-active' : ''}" data-diag-flt="${k}">${l}</button>`
+          ).join('')}
+          <button class="btn-tonal-pill" id="diag-copy" style="height:26px;padding:0 10px;font-size:11.5px;">复制诊断</button>
+          <button class="btn-tonal-pill" id="diag-clear" style="height:26px;padding:0 10px;font-size:11.5px;">清空日志</button>
+        </div>
+      </div>
+      <div style="padding:12px 16px;max-height:280px;overflow-y:auto;font-family:monospace;font-size:12px;">
+        ${(() => {
+          const shown = logs.filter(l => {
+            if (diagFilter === 'all') return true;
+            if (diagFilter === 'error') return l.level === 'error' || l.level === 'warn';
+            return l.tag === diagFilter;
+          });
+          if (shown.length === 0) return '<div style="color:var(--text-secondary);">暂无匹配的诊断记录</div>';
+          return shown.map(l => {
+            const lvlColor = l.level === 'error' ? 'var(--accent-danger)' : (l.level === 'warn' ? '#e5b15d' : 'var(--accent-primary)');
+            return `<div style="padding:5px 0;border-bottom:1px solid var(--border-subtle);color:var(--text-primary);"><span style="color:var(--text-muted);">[${escapeHtml(l.ts)}]</span> <span style="color:${lvlColor};font-weight:700;">[${escapeHtml(l.level)}]</span> <span style="color:var(--text-secondary);">[${escapeHtml(l.tag)}]</span> ${escapeHtml(l.message)}</div>`;
+          }).join('');
+        })()}
+      </div>
+    </div>
+  `;
+}
+
+function bindDataEvents(root, inner) {
+  inner.querySelector('#save-tmdb-btn')?.addEventListener('click', async () => {
     await saveSettings({
-      tmdbApiKey: root.querySelector('#tmdb-key').value.trim(),
-      tmdbProxy: root.querySelector('#tmdb-proxy').value.trim(),
-      tmdbPosterMirror: root.querySelector('#tmdb-mirror').value.trim(),
-      globalEpgUrl: root.querySelector('#global-epg').value.trim(),
-      httpProxy: root.querySelector('#http-proxy').value.trim()
+      tmdbApiKey: inner.querySelector('#tmdb-key').value.trim(),
+      tmdbProxy: inner.querySelector('#tmdb-proxy').value.trim(),
+      tmdbPosterMirror: inner.querySelector('#tmdb-mirror').value.trim(),
+      globalEpgUrl: inner.querySelector('#global-epg').value.trim(),
+      httpProxy: inner.querySelector('#http-proxy').value.trim()
     });
     showToast('已保存服务配置');
   });
 
-  root.querySelector('#clr-api-cache')?.addEventListener('click', () => { state.apiCache.clear(); showToast('接口缓存已清理'); });
-  root.querySelector('#clr-img-cache')?.addEventListener('click', async () => { await callHost('cache.clear'); showToast('图片缓存已清理'); renderSettingsSub(root, params); });
+  inner.querySelector('#sw-history-en')?.addEventListener('click', async () => {
+    await saveSettings({ historyEnabled: !state.settings.historyEnabled });
+    showToast(state.settings.historyEnabled ? '已开启浏览记录' : '已关闭浏览记录');
+    renderActivePane(root);
+  });
+  inner.querySelector('#clr-api-cache')?.addEventListener('click', () => { state.apiCache.clear(); showToast('接口缓存已清理'); });
+  inner.querySelector('#clr-img-cache')?.addEventListener('click', async () => {
+    await callHost('cache.clear');
+    cachedDiskUsageMb = 0;
+    showToast('磁盘缓存已清理');
+    renderActivePane(root);
+  });
 
-  root.querySelector('#bk-export')?.addEventListener('click', async () => {
+  inner.querySelector('#bk-export')?.addEventListener('click', async () => {
     const json = await callHost('storage.exportBackup');
     if (await callHost('dialog.saveFile', { fileName: `meihao-backup-${state.space}.json`, content: json })) showToast('备份已导出');
   });
-  root.querySelector('#bk-merge')?.addEventListener('click', async () => {
+  inner.querySelector('#bk-merge')?.addEventListener('click', async () => {
     const files = await callHost('dialog.openFile', { filter: 'JSON|*.json' });
     if (!files || !files[0]) return;
     try {
@@ -866,43 +1419,53 @@ export async function renderSettingsSub(root, params) {
       showToast('合并恢复完成');
     } catch { showToast('备份格式无效'); }
   });
-  root.querySelector('#bk-import')?.addEventListener('click', async () => {
+  inner.querySelector('#bk-import')?.addEventListener('click', async () => {
     const files = await callHost('dialog.openFile', { filter: 'JSON|*.json' });
     if (!files || !files[0]) return;
     await callHost('storage.importBackup', { json: files[0].content });
     showToast('恢复完成，正在刷新...');
     location.reload();
   });
-  root.querySelector('#bk-dldir')?.addEventListener('click', async () => {
+  inner.querySelector('#bk-dldir')?.addEventListener('click', async () => {
     const dir = await callHost('dialog.selectFolder');
     if (!dir) return;
     const res = await callHost('storage.setDownloadDir', { dir });
     state.hostPaths.downloadDir = res.downloadDir;
     showToast('下载目录已更新');
-    renderSettingsSub(root, params);
+    renderActivePane(root);
   });
 
-  root.querySelector('#diag-copy')?.addEventListener('click', async () => {
+  inner.querySelectorAll('[data-diag-flt]').forEach(b => b.addEventListener('click', () => {
+    diagFilter = b.dataset.diagFlt;
+    renderActivePane(root);
+  }));
+  inner.querySelector('#diag-copy')?.addEventListener('click', async () => {
     await navigator.clipboard.writeText(exportDiagText() || '暂无日志');
     showToast('诊断已复制');
   });
-  root.querySelector('#diag-clear')?.addEventListener('click', () => { clearDiagLogs(); showToast('日志已清空'); renderSettingsSub(root, params); });
+  inner.querySelector('#diag-clear')?.addEventListener('click', () => {
+    clearDiagLogs();
+    showToast('日志已清空');
+    renderActivePane(root);
+  });
 }
 
+// =========================================================
+// Helpers & Modals
+// =========================================================
 function upsertJsSource(info) {
   const idx = state.sources.js.findIndex(s => (info.scriptId && s.scriptId === info.scriptId) || s.name === info.name);
   if (idx >= 0) {
     const prevName = state.sources.js[idx].customName || state.sources.js[idx].name;
     state.sources.js[idx] = { ...state.sources.js[idx], ...info, enabled: true };
     return { action: 'updated', name: info.name, replacedName: prevName };
-  } else {
-    state.sources.js.push({
-      id: `js_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      ...info,
-      enabled: true
-    });
-    return { action: 'added', name: info.name };
   }
+  state.sources.js.push({
+    id: `js_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    ...info,
+    enabled: true
+  });
+  return { action: 'added', name: info.name };
 }
 
 function showImportProgressModal(current, total, fileName) {
@@ -1008,9 +1571,9 @@ async function openSourceConfigModal(sourceId) {
                   return `<div style="display:flex;justify-content:space-between;align-items:center;"><div><div>${escapeHtml(f.title)}</div><div class="row-sub">${escapeHtml(f.description || '')}</div></div><button class="m3-switch ${on ? 'is-on' : ''}" data-cfg-bool="${escapeAttr(key)}"></button></div>`;
                 }
                 if (f.type === 'enumeration' && Array.isArray(f.enumOptions)) {
-                  return `<div><label class="row-sub">${escapeHtml(f.title)}</label><select data-cfg-key="${escapeAttr(key)}" class="search-pill-box" style="width:100%;margin-top:4px;color:var(--text-primary);background:var(--bg-surface-2);">${f.enumOptions.map(o => `<option value="${escapeAttr(o.value)}" ${String(val) === String(o.value) ? 'selected' : ''}>${escapeHtml(o.title)}</option>`).join('')}</select></div>`;
+                  return `<div><label class="row-sub">${escapeHtml(f.title)}</label><select data-cfg-key="${escapeAttr(key)}" class="set-select" style="width:100%;margin-top:4px;">${f.enumOptions.map(o => `<option value="${escapeAttr(o.value)}" ${String(val) === String(o.value) ? 'selected' : ''}>${escapeHtml(o.title)}</option>`).join('')}</select></div>`;
                 }
-                return `<div><label class="row-sub">${escapeHtml(f.title)}</label><input data-cfg-key="${escapeAttr(key)}" type="${f.sensitive ? 'password' : (f.type === 'number' ? 'number' : 'text')}" class="search-pill-box" style="width:100%;margin-top:4px;color:var(--text-primary);" value="${escapeAttr(String(val))}" placeholder="${escapeAttr(f.placeholder || f.description || '')}" /></div>`;
+                return `<div><label class="row-sub">${escapeHtml(f.title)}</label><input data-cfg-key="${escapeAttr(key)}" type="${f.sensitive ? 'password' : (f.type === 'number' ? 'number' : 'text')}" class="set-input" style="width:100%;margin-top:4px;" value="${escapeAttr(String(val))}" placeholder="${escapeAttr(f.placeholder || f.description || '')}" /></div>`;
               }).join('')}
               ${visibleFields.length > 0 ? `<button class="btn-primary-pill" id="cfg-save" style="flex:0 0 auto;width:100%;height:42px;margin-top:6px;">保存配置</button>` : ''}
             </div>
@@ -1053,7 +1616,7 @@ function promptSecondSpacePass(expected) {
       <div class="modal-backdrop" id="sp-pass-bd">
         <div class="sheet-card" style="padding:22px;max-width:380px;">
           <div class="sheet-title" style="text-align:left;margin-bottom:12px;">输入第二空间访问密码</div>
-          <input id="sp-pass-inp" type="password" class="search-pill-box" style="width:100%;margin-bottom:14px;color:var(--text-primary);" placeholder="请输入访问密码" />
+          <input id="sp-pass-inp" type="password" class="set-input" style="width:100%;margin-bottom:14px;" placeholder="请输入访问密码" />
           <div style="display:flex;gap:8px;justify-content:flex-end;">
             <button class="btn-tonal-pill" id="sp-pass-cancel" style="height:36px;">取消</button>
             <button class="btn-primary-pill" id="sp-pass-ok" style="flex:0 0 auto;height:36px;padding:0 20px;">确认</button>

@@ -65,6 +65,16 @@ export function renderPlayer(root, params) {
   let moreDropdownOpen = false;
   let switchDropdownOpen = false;
   let crossSourceMatches = [];
+  let crossSourceLoadedKey = '';
+  let crossSourceStatus = '';
+  let crossSourceSearching = false;
+  const pushSwitchSourcesToOverlay = (status, list) => {
+    crossSourceStatus = status;
+    callHost('mpv.updateSwitchSources', {
+      status,
+      items: list.map((m, i) => ({ index: i, title: m.title, sub: m.sub, latencyMs: m.latencyMs || 0, tags: m.tags || [] }))
+    }).catch(() => {});
+  };
   let nextPromptTimer = null;
   let nextPromptCountdown = 0;
   let nextPromptDismissed = false;
@@ -431,14 +441,31 @@ export function renderPlayer(root, params) {
       switch (act.action) {
         case 'back': root.querySelector('#pl-back')?.click(); break;
         case 'switchSource': openCrossSourceModal(); break;
-        case 'openSwitchSource':
+        case 'openSwitchSource': {
+          const cacheKey = `${item.sourceId || ''}:${item.id || ''}:${item.title || ''}`;
+          if (crossSourceLoadedKey === cacheKey && (crossSourceMatches.length > 0 || crossSourceSearching || crossSourceStatus)) {
+            pushSwitchSourcesToOverlay(crossSourceStatus || `跨源换源 · 共 ${crossSourceMatches.length} 条结果`, crossSourceMatches);
+            break;
+          }
+          crossSourceLoadedKey = cacheKey;
+          crossSourceSearching = true;
+          pushSwitchSourcesToOverlay('正在搜索其他启用内容源...', []);
           startCrossSourceSearch((status, list) => {
-            callHost('mpv.updateSwitchSources', {
-              status,
-              items: list.map((m, i) => ({ index: i, title: m.title, sub: m.sub, latencyMs: m.latencyMs || 0, tags: m.tags || [] }))
-            }).catch(() => {});
-          });
+            pushSwitchSourcesToOverlay(status, list);
+          }).finally(() => { crossSourceSearching = false; });
           break;
+        }
+        case 'refreshSwitchSource': {
+          if (crossSourceSearching) break;
+          const cacheKey = `${item.sourceId || ''}:${item.id || ''}:${item.title || ''}`;
+          crossSourceLoadedKey = cacheKey;
+          crossSourceSearching = true;
+          pushSwitchSourcesToOverlay('正在重新搜索可用内容源...', []);
+          startCrossSourceSearch((status, list) => {
+            pushSwitchSourcesToOverlay(status, list);
+          }).finally(() => { crossSourceSearching = false; });
+          break;
+        }
         case 'pickSwitchSource': {
           const picked = crossSourceMatches[Number(act.value || 0)];
           if (picked) mountCrossSourceMatch(picked);
@@ -1319,8 +1346,9 @@ export function renderPlayer(root, params) {
     try {
       let list = [];
       const src = findSourceById(item.sourceId);
-      if (src && ep?.link && (ep.link.startsWith('mht:episode:') || ep.link.startsWith('wbx:episode:'))) {
-        const identity = JSON.parse(decodeURIComponent(ep.link.slice(12)));
+      const epPrefix = ep?.link ? ['mht:episode:', 'wbx:episode:', ['we', 'box'].join('') + ':episode:'].find(p => ep.link.startsWith(p)) : '';
+      if (src && epPrefix) {
+        const identity = JSON.parse(decodeURIComponent(ep.link.slice(epPrefix.length)));
         list = await loadJsSourceProgrammes(src, identity.contentId, false);
       } else {
         list = await loadXmltvProgrammes(item.epgUrl, item.title, item.epgId);
