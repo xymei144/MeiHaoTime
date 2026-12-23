@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>MeiHaoTime Sandbox</title>
+  <script src="/assets/runtime/runtime/cheerio.js"></script>
+  <script>
+    (function () {
+      const nativeGetRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+      const nativeAtob = globalThis.atob.bind(globalThis);
+      const nativeBtoa = globalThis.btoa.bind(globalThis);
+      let cryptoJsSource = '';
+      let currentSourceId = 'default';
+      fetch('/assets/runtime/runtime/cryptojs.js')
+        .then(r => r.text())
+        .then(t => { cryptoJsSource = t; })
+        .catch(() => {});
+
+      const binaryStore = new Map();
+      let nextBinId = 1;
+      const pendingHost = new Map();
+      let reqSeq = 1;
+
+      window.addEventListener('message', (ev) => {
+        const msg = ev.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'host-reply' && pendingHost.has(msg.reqId)) {
+          const { resolve, reject } = pendingHost.get(msg.reqId);
+          pendingHost.delete(msg.reqId);
+          if (msg.ok) resolve(msg.data);
+          else reject(new Error(msg.error || 'Host error'));
+        } else if (msg.type === 'eval-source') {
+          runSourceBundle(msg);
+        } else if (msg.type === 'invoke') {
+          invokeSourceFn(msg);
+        }
+      });
+
+      function callHostAsync(method, params) {
+        return new Promise((resolve, reject) => {
+          const reqId = 'r_' + (reqSeq++);
+          pendingHost.set(reqId, { resolve, reject });
+          parent.postMessage({ type: 'host-async', reqId, method, params }, '*');
+        });
+      }
+
+      const memStorage = new Map();
+      const chainStore = new Map();
+      const loadedCaps = {
+        language: 'zh-CN',
+        compute: true,
+        browserSession: true,
+        browserInteractive: true,
+        browserMedia: true,
+        browserTap: true,
+        browserHeaders: true,
+        browserHtmlCheck: true,
+        browserFailureDetails: true,
+        dom: true,
+        domBlobImages: false,
+        imageFallbacks: true,
+        dataImage: true,
+        remoteDataImage: true,
+        cencDash: false
+      };
+
+      function storeKey(k) { return `wb_ss_${currentSourceId}_${k}`; }
+      function lsGet(k) { try { return localStorage.getItem(storeKey(k)); } catch { return memStorage.get(k) ?? null; } }
+      function lsSet(k, v) { try { localStorage.setItem(storeKey(k), String(v)); } catch { memStorage.set(k, v); } }
+      function lsDel(k) { try { localStorage.removeItem(storeKey(k)); } catch { memStorage.delete(k); } }
+      function lsGetJson(k) {
+        const raw = lsGet(k);
+        if (raw === null || raw === undefined) return null;
+        if (typeof raw !== 'string') return raw;
+        if (raw === '[object Object]') { lsDel(k); return null; }
+        try { return JSON.parse(raw); } catch { return raw; }
+      }
+      function lsSetJson(k, v) {
+        try { lsSet(k, JSON.stringify(v === undefined ? null : v)); } catch { lsSet(k, String(v)); }
+      }
+
+      function b64ToBytes(b64) {
+        const clean = String(b64 || '').replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+        const pad = clean.length % 4 ? '='.repeat(4 - (clean.length % 4)) : '';
+        const s = nativeAtob(clean + pad);
+        const a = new Uint8Array(s.length);
+        for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
+        return a;
+      }
+      function bytesToB64(bytes) {
+        let s = '';
+        for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+        return nativeBtoa(s);
+      }
+
+      globalThis.__nativeSync = function (raw) {
+        const { method, params } = JSON.parse(raw);
+        if (method === 'runtime.capabilities') return JSON.stringify(loadedCaps);
+        if (method === 'url.resolve') {
+          try { return JSON.stringify(new URL(params.url, params.base).toString()); }
+          catch { return JSON.stringify(params.url); }
+        }
+        if (method === 'url.validate') {
+          const u = new URL(String(params.url || '').trim());
+          if (!params.allowHttp && u.protocol === 'http:') throw new Error('不允许使用不安全的 HTTP 地址');
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('仅支持 HTTP(S) 协议');
+          return JSON.stringify(u.toString());
+        }
+        if (method === 'url.origin') {
+          try { return JSON.stringify(new URL(String(params.url || '')).origin); }
+          catch { return JSON.stringify(''); }
+        }
+        if (method === 'image.validateIcon') {
+          const v = String(params.value || '');
+          if (!v.startsWith('data:image/')) throw new Error('图标格式无效');
+          return JSON.stringify(true);
+        }
+        if (method === 'image.validateData') {
+          const v = String(params.value || '');
+          if (!/^data:image\//i.test(v) || v.length > 4 * 1024 * 1024 + 128) throw new Error('内嵌图片格式或大小无效');
+          return JSON.stringify(true);
+        }
+        if (method === 'native.cancelled') return JSON.stringify(false);
+        if (method === 'native.cache.generation') return JSON.stringify(1);
+        if (method === 'native.cache.seconds') return JSON.stringify(Number(params.seconds || 0));
+        if (method === 'native.store.get') return JSON.stringify(lsGetJson('store_' + params.key));
+        if (method === 'native.store.set') { lsSetJson('store_' + params.key, params.value); return 'null'; }
+        if (method === 'native.store.remove') { lsDel('store_' + params.key); return 'null'; }
+        if (method === 'native.session.get') return JSON.stringify(lsGetJson('sess_' + params.key));
+        if (method === 'native.session.set') { lsSetJson('sess_' + params.key, params.value); return 'null'; }
+        if (method === 'native.session.remove') { lsDel('sess_' + params.key); return 'null'; }
+        if (method === 'native.session.clear') {
+          try {
+            const prefix = `wb_ss_${currentSourceId}_sess_`;
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+              const k = localStorage.key(i);
+              if (k && k.startsWith(prefix)) localStorage.removeItem(k);
+            }
+          } catch { }
+          return 'null';
+        }
+        if (method === 'native.chain.get') {
+          return JSON.stringify(chainStore.get(String(params.key || '')) || null);
+        }
+        if (method === 'native.chain.put') {
+          const key = String(params.key || '');
+          if (params.reset) chainStore.set(key, { [String(params.page || 1)]: params.cursor ?? null });
+          else {
+            const cur = chainStore.get(key) || { '1': null };
+            cur[String(params.page)] = params.cursor ?? null;
+            chainStore.set(key, cur);
+          }
+          return 'null';
+        }
+        if (method === 'native.chain.clear') { chainStore.clear(); return 'null'; }
+        if (method === 'i18n') return JSON.stringify(params.value);
+        if (method === 'storage.getItem') return JSON.stringify(lsGet(params.key));
+        if (method === 'storage.setItem') { lsSet(params.key, params.value); return 'null'; }
+        if (method === 'storage.removeItem') { lsDel(params.key); return 'null'; }
+        if (method === 'storage.clear') { memStorage.clear(); return 'null'; }
+        if (method === 'storage.keys') return JSON.stringify([...memStorage.keys()]);
+        if (method === 'sharedCache.getItem') return JSON.stringify(memStorage.get('sc:' + params.namespace + ':' + params.key) ?? null);
+        if (method === 'sharedCache.setItem') { memStorage.set('sc:' + params.namespace + ':' + params.key, params.value); return 'null'; }
+        if (method === 'sharedCache.removeItem') { memStorage.delete('sc:' + params.namespace + ':' + params.key); return 'null'; }
+        if (method === 'sharedCache.keys') return JSON.stringify([]);
+        if (method === 'crypto.random') {
+          const arr = new Uint8Array(params.size || 16);
+          nativeGetRandomValues(arr);
+          const out = new Array(arr.length);
+          for (let i = 0; i < arr.length; i++) out[i] = arr[i];
+          return JSON.stringify(out);
+        }
+        if (method === 'crypto.encode') {
+          const text = String(params.text ?? '');
+          const from = String(params.from || 'utf8').toLowerCase();
+          const to = String(params.to || 'base64').toLowerCase();
+          if (from === to) return JSON.stringify(text);
+          let bytes;
+          if (from === 'utf8') bytes = new TextEncoder().encode(text);
+          else if (from === 'latin1') bytes = Uint8Array.from(text, c => c.charCodeAt(0) & 0xff);
+          else if (from === 'base64') bytes = b64ToBytes(text);
+          else if (from === 'hex') {
+            const clean = text.replace(/\s+/g, '');
+            bytes = new Uint8Array(clean.length / 2);
+            for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+          } else {
+            return JSON.stringify(text);
+          }
+          if (to === 'base64') return JSON.stringify(bytesToB64(bytes));
+          if (to === 'utf8') return JSON.stringify(new TextDecoder().decode(bytes));
+          if (to === 'latin1') {
+            let s = ''; for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+            return JSON.stringify(s);
+          }
+          if (to === 'hex') {
+            let hex = '';
+            for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+            return JSON.stringify(hex);
+          }
+          return JSON.stringify(text);
+        }
+        if (method === 'crypto.gzip' || method === 'crypto.rsa') {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', '/native-sync', false);
+          xhr.setRequestHeader('Content-Type', 'application/json');
+          xhr.send(JSON.stringify({ method, params }));
+          if (xhr.status >= 200 && xhr.status < 300) {
+            const parsed = JSON.parse(xhr.responseText);
+            return JSON.stringify(parsed.result);
+          }
+          throw new Error(method + ' failed: HTTP ' + xhr.status);
+        }
+        if (method === 'crypto.hash' || method === 'crypto.hmac' || method === 'crypto.aes') {
+          if (!globalThis.__compatCryptoJS && cryptoJsSource) (0, eval)(cryptoJsSource);
+          const C = globalThis.__compatCryptoJS || globalThis.CryptoJS;
+          if (!C) return JSON.stringify('');
+          const parseEnc = (val, enc) => {
+            const e = String(enc || 'utf8').toLowerCase();
+            if (e === 'hex') return C.enc.Hex.parse(String(val));
+            if (e === 'base64') return C.enc.Base64.parse(String(val));
+            if (e === 'latin1') return C.enc.Latin1.parse(String(val));
+            return C.enc.Utf8.parse(String(val));
+          };
+          const formatOut = (wordArr, enc) => {
+            const e = String(enc || 'hex').toLowerCase();
+            if (e === 'base64') return C.enc.Base64.stringify(wordArr);
+            if (e === 'utf8') return wordArr.toString(C.enc.Utf8);
+            if (e === 'latin1') return wordArr.toString(C.enc.Latin1);
+            return wordArr.toString(C.enc.Hex);
+          };
+          if (method === 'crypto.hash') {
+            const alg = String(params.algorithm || 'SHA256').toUpperCase();
+            const input = params.inputEncoding ? parseEnc(params.text, params.inputEncoding) : String(params.text ?? '');
+            let res;
+            if (alg === 'MD5') res = C.MD5(input);
+            else if (alg === 'SHA1') res = C.SHA1(input);
+            else if (alg === 'SHA512') res = C.SHA512(input);
+            else res = C.SHA256(input);
+            return JSON.stringify(formatOut(res, params.outputEncoding || params.encoding || 'hex'));
+          }
+          if (method === 'crypto.hmac') {
+            const alg = String(params.algorithm || 'SHA256').toUpperCase();
+            const key = parseEnc(params.key, params.keyEncoding || 'utf8');
+            const input = params.inputEncoding ? parseEnc(params.text, params.inputEncoding) : String(params.text ?? '');
+            let res;
+            if (alg === 'MD5') res = C.HmacMD5(input, key);
+            else if (alg === 'SHA1') res = C.HmacSHA1(input, key);
+            else if (alg === 'SHA512') res = C.HmacSHA512(input, key);
+            else res = C.HmacSHA256(input, key);
+            return JSON.stringify(formatOut(res, params.outputEncoding || params.encoding || 'hex'));
+          }
+          if (method === 'crypto.aes') {
+            const key = parseEnc(params.key, params.keyEncoding || 'utf8');
+            const iv = params.iv ? parseEnc(params.iv, params.ivEncoding || 'utf8') : C.lib.WordArray.create(new Uint8Array(16));
+            const modeMap = { CBC: C.mode.CBC, ECB: C.mode.ECB, CTR: C.mode.CTR, CFB: C.mode.CFB, OFB: C.mode.OFB };
+            const padMap = { PKCS7: C.pad.Pkcs7, PKCS5: C.pad.Pkcs7, ZEROPADDING: C.pad.ZeroPadding, ZERO: C.pad.ZeroPadding, NOPADDING: C.pad.NoPadding, NONE: C.pad.NoPadding };
+            const mode = modeMap[String(params.mode || 'CBC').toUpperCase()] || C.mode.CBC;
+            const padding = padMap[String(params.padding || 'Pkcs7').toUpperCase()] || C.pad.Pkcs7;
+            const cfg = { iv, mode, padding };
+            if (params.decrypt) {
+              const cipherIn = String(params.inputEncoding || 'base64').toLowerCase() === 'hex'
+                ? C.lib.CipherParams.create({ ciphertext: C.enc.Hex.parse(String(params.text)) })
+                : String(params.text);
+              const dec = C.AES.decrypt(cipherIn, key, cfg);
+              let out = formatOut(dec, params.outputEncoding || 'utf8');
+              if (String(params.outputEncoding || 'utf8').toLowerCase() === 'utf8') out = out.replace(/\0+$/g, '');
+              return JSON.stringify(out);
+            }
+            const plainIn = parseEnc(params.text, params.inputEncoding || 'utf8');
+            const enc = C.AES.encrypt(plainIn, key, cfg);
+            const outEnc = String(params.outputEncoding || 'base64').toLowerCase();
+            if (outEnc === 'hex') return JSON.stringify(enc.ciphertext.toString(C.enc.Hex));
+            return JSON.stringify(enc.toString());
+          }
+        }
+        if (method === 'binary.size') {
+          const b = binaryStore.get(params.handle);
+          return JSON.stringify(b ? b.length : 0);
+        }
+        if (method === 'binary.read') {
+          const b = binaryStore.get(params.handle) || new Uint8Array(0);
+          const off = params.offset || 0;
+          const len = params.length !== undefined ? params.length : (b.length - off);
+          return JSON.stringify(bytesToB64(b.slice(off, off + len)));
+        }
+        if (method === 'binary.slice') {
+          const b = binaryStore.get(params.handle) || new Uint8Array(0);
+          const off = params.offset || 0;
+          const len = params.length !== undefined ? params.length : (b.length - off);
+          const id = 'bin_' + (nextBinId++);
+          binaryStore.set(id, b.slice(off, off + len));
+          return JSON.stringify(id);
+        }
+        if (method === 'binary.write') {
+          let b = binaryStore.get(params.handle) || new Uint8Array(0);
+          const chunk = b64ToBytes(params.data);
+          const need = (params.offset || 0) + chunk.length;
+          if (need > b.length) {
+            const nb = new Uint8Array(need);
+            nb.set(b);
+            b = nb;
+            binaryStore.set(params.handle, b);
+          }
+          b.set(chunk, params.offset || 0);
+          return JSON.stringify(chunk.length);
+        }
+        if (method === 'binary.patch') {
+          let b = binaryStore.get(params.handle) || new Uint8Array(0);
+          for (const p of params.patches || []) {
+            const chunk = b64ToBytes(p.data);
+            b.set(chunk, p.offset || 0);
+          }
+          return JSON.stringify(true);
+        }
+        if (method === 'binary.concat') {
+          const parts = (params.handles || []).map(h => binaryStore.get(h) || new Uint8Array(0));
+          const total = parts.reduce((s, p) => s + p.length, 0);
+          const out = new Uint8Array(total);
+          let pos = 0;
+          for (const p of parts) { out.set(p, pos); pos += p.length; }
+          const id = 'bin_' + (nextBinId++);
+          binaryStore.set(id, out);
+          return JSON.stringify(id);
+        }
+        return 'null';
+      };
+
+      globalThis.__nativeAsync = async function (raw) {
+        const { method, params } = JSON.parse(raw);
+        if (method === 'request') {
+          const res = await callHostAsync('request', params);
+          if (res && params.base64Data) {
+            res.data = res.bodyBase64 || '';
+            if (res.bodyBase64) {
+              const id = 'bin_' + (nextBinId++);
+              binaryStore.set(id, b64ToBytes(res.bodyBase64));
+              res.binaryHandle = id;
+            }
+          }
+          return JSON.stringify(res);
+        }
+        if (method === 'compute') return JSON.stringify(await callHostAsync('compute', params));
+        if (method === 'dom.userAgent') return JSON.stringify(navigator.userAgent);
+        if (method === 'dom.eval' || method === 'dom') return JSON.stringify(await callHostAsync('dom', params));
+        if (method === 'browserSession' || method === 'browser') return JSON.stringify(await callHostAsync('browserSession', params));
+        if (method === 'tmdb') return JSON.stringify(await callHostAsync('tmdb', params));
+        if (method === 'native.catalog.progress') {
+          parent.postMessage({ type: 'catalog-progress', payload: params }, '*');
+          return 'null';
+        }
+        return JSON.stringify(null);
+      };
+
+      globalThis.__nativeLog = function (raw) {
+        parent.postMessage({ type: 'sandbox-log', payload: raw }, '*');
+      };
+      globalThis.__nativeCryptoResource = function () {
+        return cryptoJsSource;
+      };
+
+      async function runSourceBundle(msg) {
+        try {
+          currentSourceId = msg.sourceId || 'default';
+          try {
+            const prefix = `wb_ss_${currentSourceId}_`;
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+              const k = localStorage.key(i);
+              if (k && k.startsWith(prefix)) {
+                const v = localStorage.getItem(k);
+                if (/cooldown|pending|lock|attempt|in_progress|paused/i.test(k) || v === '[object Object]') {
+                  localStorage.removeItem(k);
+                }
+              }
+            }
+          } catch { }
+          if (!cryptoJsSource) {
+            cryptoJsSource = await fetch('/assets/runtime/runtime/cryptojs.js').then(r => r.text());
+          }
+          const widgetCode = await fetch('/assets/runtime/runtime/widget.js').then(r => r.text());
+          const hostCode = await fetch('/assets/runtime/runtime/host.js').then(r => r.text());
+          (0, eval)(widgetCode);
+          (0, eval)(hostCode);
+          (0, eval)(msg.code);
+          if (msg.settings && typeof globalThis.__wbSetSettings === 'function') {
+            globalThis.__wbSetSettings(JSON.stringify(msg.settings));
+          }
+          let meta = JSON.parse(globalThis.__mhMetadata());
+          if (typeof globalThis.__wbConfigure === 'function' && !meta.catalogReady) {
+            try {
+              await globalThis.__wbConfigure();
+              meta = JSON.parse(globalThis.__mhMetadata());
+            } catch { }
+          }
+          parent.postMessage({
+            type: 'source-ready',
+            reqId: msg.reqId,
+            isNativeSource: typeof globalThis.__wbHasSource === 'function' && globalThis.__wbHasSource(),
+            meta
+          }, '*');
+        } catch (err) {
+          parent.postMessage({ type: 'source-error', reqId: msg.reqId, error: String(err && err.stack || err) }, '*');
+        }
+      }
+
+      async function invokeSourceFn(msg) {
+        try {
+          const fnName = msg.fn;
+          const args = msg.args || [];
+          let result;
+          if (fnName === '__wbSetSettings' && typeof globalThis.__wbSetSettings === 'function') {
+            globalThis.__wbSetSettings(JSON.stringify(args[0] || {}));
+            result = JSON.parse(globalThis.__mhMetadata());
+          } else if (typeof globalThis[fnName] === 'function') {
+            result = await globalThis[fnName].apply(globalThis, args);
+          } else {
+            const resJson = await globalThis.__mhInvoke(fnName, JSON.stringify(args));
+            result = JSON.parse(resJson);
+          }
+          parent.postMessage({ type: 'invoke-reply', reqId: msg.reqId, ok: true, data: result }, '*');
+        } catch (err) {
+          parent.postMessage({ type: 'invoke-reply', reqId: msg.reqId, ok: false, error: String(err && err.message || err) }, '*');
+        }
+      }
+    })();
+  </script>
+</head>
+<body></body>
+</html>

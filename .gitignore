@@ -1,0 +1,11 @@
+dist/
+**/bin/
+**/obj/
+data/
+.vs/
+.idea/
+*.user
+*.suo
+*.log
+.DS_Store
+Thumbs.db
