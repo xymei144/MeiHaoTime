@@ -79,9 +79,6 @@ export function renderSettings(root) {
             ${badgeBox('lock', 'rgba(205,95,95,0.18)', '#e27b7b')}
             <span>${state.space === 'second' ? '返回第一空间' : '进入第二空间'}</span>
           </button>
-          <div style="padding:6px 10px 0;font-size:11.5px;color:var(--text-muted);">
-            莓好时光 v${escapeHtml(state.updateInfo?.currentVersion || BUILD_INFO.version)}
-          </div>
         </div>
       </aside>
 
