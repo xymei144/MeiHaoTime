@@ -76,7 +76,7 @@ export function renderSettings(root) {
             <span>${state.space === 'second' ? '返回第一空间' : '进入第二空间'}</span>
           </button>
           <div style="padding:6px 10px 0;font-size:11.5px;color:var(--text-muted);">
-            莓好时光 v${BUILD_INFO.version}
+            莓好时光 v${escapeHtml(state.updateInfo?.currentVersion || BUILD_INFO.version)}
           </div>
         </div>
       </aside>
@@ -1302,7 +1302,7 @@ function renderDataHtml() {
       <div class="set-row">
         <div class="set-row-info">
           <div class="row-title" style="display:flex;align-items:center;gap:8px;">
-            <span>莓好时光 v${escapeHtml(BUILD_INFO.version)}（便携版）</span>
+            <span>莓好时光 v${escapeHtml(state.updateInfo?.currentVersion || BUILD_INFO.version)}（便携版）</span>
             ${upd.hasUpdate ? `<span class="inline-log-badge is-ok">新版本 v${escapeHtml(upd.latestVersion)}</span>` : ''}
           </div>
           <div class="row-sub">${updSub}</div>
