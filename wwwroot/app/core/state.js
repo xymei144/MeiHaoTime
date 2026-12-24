@@ -1,10 +1,10 @@
 import { callHost } from './bridge.js';
 
 export const BUILD_INFO = {
-  version: '1.0.0',
-  build: '1',
-  timestamp: '2026-12-22',
-  revision: 'initial'
+  version: '1.0.1',
+  build: '2',
+  timestamp: '2026-12-24',
+  revision: 'updater-bg'
 };
 
 export const DEFAULT_SETTINGS = {
@@ -139,8 +139,11 @@ export const state = {
     assetSize: 0,
     htmlUrl: '',
     downloading: false,
-    stage: '',
+    readyToInstall: false,
+    stage: 'idle',
     progress: 0,
+    received: 0,
+    total: 0,
     error: ''
   }
 };

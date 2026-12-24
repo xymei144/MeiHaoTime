@@ -5,7 +5,7 @@ import { parseXtreamUrl } from '../core/m3u.js';
 import { getDiagLogs, clearDiagLogs, exportDiagText, logDiag } from '../core/diagnostics.js';
 import { openSourceSheet, openFolderManagerModal, renderSourceIconHtml } from './source-sheet.js';
 import { callHost, showToast, showPromptDialog } from '../core/bridge.js';
-import { checkForAppUpdate, startAutoUpdate } from '../core/updater.js';
+import { checkForAppUpdate, startBackgroundDownload, cancelBackgroundDownload, installDownloadedUpdate } from '../core/updater.js';
 import { loadArtworkCache, clearArtworkCache, getArtworkCacheCount } from '../core/tmdb.js';
 import { escapeHtml, escapeAttr } from '../components/poster-card.js';
 import { badgeBox } from '../components/icons.js';
@@ -26,6 +26,10 @@ const SECTION_KEYWORDS = {
   sources: '内容源 导入 js vod 直播 体检 更新 停用 追新 播客 电台 分类 收纳',
   data: '更新 升级 软件 版本 tmdb 网关 代理 镜像 epg 缓存 记录 备份 恢复 下载 目录 诊断 日志 关于'
 };
+
+export function setActiveSettingsSection(sec) {
+  activeSection = sec || 'appearance';
+}
 
 export function renderSettings(root) {
   if (root.querySelector('.settings-desk')) {
@@ -1282,15 +1286,23 @@ function bindSourcesEvents(root, inner) {
 function renderDataHtml() {
   const logs = getDiagLogs();
   const upd = state.updateInfo || {};
-  const updSub = upd.checking
-    ? '正在检查 GitHub 最新版本...'
-    : upd.hasUpdate
-      ? `发现新版本 v${escapeHtml(upd.latestVersion)}${upd.releaseName && upd.releaseName !== upd.latestVersion ? ` · ${escapeHtml(upd.releaseName)}` : ''}`
-      : upd.error
-        ? `上次检查失败：${escapeHtml(upd.error)}`
-        : upd.checked
-          ? (upd.noRelease ? '当前已是最新版本（暂无远程发布）' : `当前已是最新版本 v${escapeHtml(upd.currentVersion || BUILD_INFO.version)}`)
-          : '启动时自动检测，也可随时手动检查';
+  const fmtMb = (b) => b > 0 ? `${(b / (1024 * 1024)).toFixed(1)} MB` : '';
+  let updSub = '启动时自动检测，也可随时手动检查';
+  if (upd.checking) updSub = '正在检查 GitHub 最新版本...';
+  else if (upd.error) updSub = `检测或下载失败：${escapeHtml(upd.error)}`;
+  else if (upd.downloading) {
+    if (upd.stage === 'extracting') updSub = `正在解压校验 v${escapeHtml(upd.latestVersion)}，请稍候...`;
+    else {
+      const sz = upd.total ? ` (${fmtMb(upd.received)} / ${fmtMb(upd.total)})` : '';
+      updSub = `正在后台下载 v${escapeHtml(upd.latestVersion)} · ${upd.progress || 0}%${sz}，可继续正常使用`;
+    }
+  } else if (upd.readyToInstall) {
+    updSub = `v${escapeHtml(upd.latestVersion)} 已下载并校验就绪，点击「立即安装并重启」完成升级（个人数据完整保留）`;
+  } else if (upd.hasUpdate) {
+    updSub = `发现新版本 v${escapeHtml(upd.latestVersion)}${upd.releaseName && upd.releaseName !== upd.latestVersion ? ` · ${escapeHtml(upd.releaseName)}` : ''}`;
+  } else if (upd.checked) {
+    updSub = upd.noRelease ? '当前已是最新版本（暂无远程发布）' : `当前已是最新版本 v${escapeHtml(upd.currentVersion || BUILD_INFO.version)}`;
+  }
   return `
     <div class="set-pane-head">
       <h1 class="set-pane-title">服务与数据</h1>
@@ -1299,18 +1311,31 @@ function renderDataHtml() {
 
     <div class="set-card">
       <div class="set-card-head">软件更新</div>
-      <div class="set-row">
+      <div class="set-row" style="flex-wrap:wrap;gap:12px;">
         <div class="set-row-info">
           <div class="row-title" style="display:flex;align-items:center;gap:8px;">
             <span>莓好时光 v${escapeHtml(state.updateInfo?.currentVersion || BUILD_INFO.version)}（便携版）</span>
-            ${upd.hasUpdate ? `<span class="inline-log-badge is-ok">新版本 v${escapeHtml(upd.latestVersion)}</span>` : ''}
+            ${upd.readyToInstall
+              ? `<span class="inline-log-badge is-ok">已就绪 v${escapeHtml(upd.latestVersion)}</span>`
+              : (upd.hasUpdate ? `<span class="inline-log-badge is-ok">新版本 v${escapeHtml(upd.latestVersion)}</span>` : '')}
           </div>
           <div class="row-sub">${updSub}</div>
         </div>
         <div class="set-row-ctrl">
-          <button class="btn-tonal-pill" id="btn-check-update" ${upd.checking ? 'disabled' : ''}>${upd.checking ? '检测中...' : '检查更新'}</button>
-          ${upd.hasUpdate ? `<button class="btn-primary-pill" id="btn-apply-update">立即自动更新</button>` : ''}
+          ${upd.downloading
+            ? `<button class="btn-tonal-pill" id="btn-cancel-update">取消下载</button>`
+            : `<button class="btn-tonal-pill" id="btn-check-update" ${upd.checking ? 'disabled' : ''}>${upd.checking ? '检测中...' : '检查更新'}</button>`}
+          ${upd.readyToInstall
+            ? `<button class="btn-primary-pill" id="btn-install-update">立即安装并重启</button>`
+            : (!upd.downloading && upd.hasUpdate ? `<button class="btn-primary-pill" id="btn-download-update">后台下载更新</button>` : '')}
         </div>
+        ${upd.downloading ? `
+          <div style="width:100%;padding-top:2px;">
+            <div style="height:6px;border-radius:999px;background:var(--bg-input);overflow:hidden;border:1px solid var(--border-subtle);">
+              <div style="height:100%;width:${upd.stage === 'extracting' ? 100 : (upd.progress || 0)}%;background:var(--accent-primary);border-radius:999px;transition:width 160ms ease;"></div>
+            </div>
+          </div>
+        ` : ''}
       </div>
     </div>
 
@@ -1411,7 +1436,9 @@ function renderDataHtml() {
 
 function bindDataEvents(root, inner) {
   inner.querySelector('#btn-check-update')?.addEventListener('click', () => checkForAppUpdate({ silent: false }));
-  inner.querySelector('#btn-apply-update')?.addEventListener('click', () => startAutoUpdate());
+  inner.querySelector('#btn-download-update')?.addEventListener('click', () => startBackgroundDownload());
+  inner.querySelector('#btn-cancel-update')?.addEventListener('click', () => cancelBackgroundDownload());
+  inner.querySelector('#btn-install-update')?.addEventListener('click', () => installDownloadedUpdate());
 
   inner.querySelector('#save-tmdb-btn')?.addEventListener('click', async () => {
     await saveSettings({

@@ -32,6 +32,9 @@ public sealed class HostBridge : IDisposable
     private readonly ConcurrentDictionary<string, Task<string?>> _cfInflight = new(StringComparer.OrdinalIgnoreCase);
     private string? _detectedProxy;
     private DateTime _proxyCheckedAt = DateTime.MinValue;
+    private CancellationTokenSource? _updateCts;
+    private string? _stagedUpdateDir;
+    private string? _stagedUpdateVersion;
 
     private sealed class DownloadEntry
     {
@@ -304,7 +307,10 @@ public sealed class HostBridge : IDisposable
             "system.openExternal" => OpenExternal(payload),
             "system.openExternalPlayer" => OpenExternal(payload),
             "app.checkUpdate" => await CheckAppUpdateAsync(payload).ConfigureAwait(false),
-            "app.applyUpdate" => await ApplyAppUpdateAsync(payload).ConfigureAwait(false),
+            "app.downloadUpdate" => await DownloadAppUpdateAsync(payload).ConfigureAwait(false),
+            "app.cancelUpdate" => CancelAppUpdate(),
+            "app.installUpdate" => await InstallStagedUpdateAsync().ConfigureAwait(false),
+            "app.applyUpdate" => await DownloadAppUpdateAsync(payload).ConfigureAwait(false),
             _ => throw new NotSupportedException($"Unknown bridge action: {action}")
         };
     }
@@ -1844,10 +1850,33 @@ public sealed class HostBridge : IDisposable
             }
 
             bool hasUpdate = IsNewerVersion(latestVersion, currentVersion);
+            bool readyToInstall = false;
+            try
+            {
+                var readyPath = Path.Combine(_paths.DataRoot, "_update", "ready.json");
+                if (hasUpdate && File.Exists(readyPath))
+                {
+                    using var rDoc = JsonDocument.Parse(await File.ReadAllTextAsync(readyPath).ConfigureAwait(false));
+                    var rVer = rDoc.RootElement.TryGetProperty("version", out var rv) ? (rv.GetString() ?? "") : "";
+                    var rDir = rDoc.RootElement.TryGetProperty("sourceDir", out var rd) ? (rd.GetString() ?? "") : "";
+                    if (!string.IsNullOrWhiteSpace(rVer) &&
+                        string.Equals(rVer.TrimStart('v', 'V'), latestVersion.TrimStart('v', 'V'), StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(rDir) &&
+                        File.Exists(Path.Combine(rDir, "MeiHaoTime.exe")))
+                    {
+                        _stagedUpdateDir = rDir;
+                        _stagedUpdateVersion = latestVersion;
+                        readyToInstall = true;
+                    }
+                }
+            }
+            catch { }
+
             return new
             {
                 ok = true,
                 hasUpdate,
+                readyToInstall,
                 noRelease = false,
                 currentVersion,
                 latestVersion,
@@ -1872,12 +1901,17 @@ public sealed class HostBridge : IDisposable
         }
     }
 
-    private async Task<object> ApplyAppUpdateAsync(JsonElement payload)
+    private async Task<object> DownloadAppUpdateAsync(JsonElement payload)
     {
         var downloadUrl = payload.ValueKind == JsonValueKind.Object &&
                           payload.TryGetProperty("downloadUrl", out var dlEl) &&
                           dlEl.ValueKind == JsonValueKind.String
             ? (dlEl.GetString() ?? "")
+            : "";
+        var targetVersion = payload.ValueKind == JsonValueKind.Object &&
+                            payload.TryGetProperty("version", out var verEl) &&
+                            verEl.ValueKind == JsonValueKind.String
+            ? (verEl.GetString() ?? "")
             : "";
         var explicitProxy = payload.ValueKind == JsonValueKind.Object &&
                             payload.TryGetProperty("proxyUrl", out var prEl) &&
@@ -1887,6 +1921,12 @@ public sealed class HostBridge : IDisposable
 
         if (!Uri.TryCreate(downloadUrl, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
             throw new ArgumentException("无效的更新包下载地址");
+
+        try { _updateCts?.Cancel(); } catch { }
+        _updateCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _updateCts = cts;
+        var ct = cts.Token;
 
         var updateDir = Path.Combine(_paths.DataRoot, "_update");
         if (Directory.Exists(updateDir))
@@ -1899,55 +1939,102 @@ public sealed class HostBridge : IDisposable
         var extractDir = Path.Combine(updateDir, "extracted");
         Directory.CreateDirectory(extractDir);
 
+        _stagedUpdateDir = null;
+        _stagedUpdateVersion = null;
         SendEvent("app.updateProgress", new { stage = "downloading", percent = 0, received = 0L, total = 0L });
 
-        using (var resp = await SendWithProxyFallbackAsync(downloadUrl, explicitProxy, TimeSpan.FromMinutes(10), HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+        try
         {
-            if (!resp.IsSuccessStatusCode)
-                throw new InvalidOperationException($"下载更新包失败（HTTP {(int)resp.StatusCode}）");
-
-            var total = resp.Content.Headers.ContentLength ?? 0L;
-            await using var srcStream = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
-            await using var dstStream = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
-
-            var buffer = new byte[81920];
-            long received = 0;
-            int lastPercent = -1;
-            var lastPush = DateTime.UtcNow;
-
-            while (true)
+            using (var resp = await SendWithProxyFallbackAsync(downloadUrl, explicitProxy, TimeSpan.FromMinutes(10), HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
             {
-                int read = await srcStream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
-                if (read <= 0) break;
-                await dstStream.WriteAsync(buffer, 0, read).ConfigureAwait(false);
-                received += read;
+                if (!resp.IsSuccessStatusCode)
+                    throw new InvalidOperationException($"下载更新包失败（HTTP {(int)resp.StatusCode}）");
 
-                int pct = total > 0 ? (int)Math.Clamp(received * 100L / total, 0, 99) : 0;
-                var now = DateTime.UtcNow;
-                if (pct - lastPercent >= 2 || (now - lastPush).TotalMilliseconds >= 150)
+                var total = resp.Content.Headers.ContentLength ?? 0L;
+                await using var srcStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                await using var dstStream = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
+
+                var buffer = new byte[81920];
+                long received = 0;
+                int lastPercent = -1;
+                var lastPush = DateTime.UtcNow;
+
+                while (true)
                 {
-                    lastPercent = pct;
-                    lastPush = now;
-                    SendEvent("app.updateProgress", new { stage = "downloading", percent = pct, received, total });
+                    int read = await srcStream.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
+                    if (read <= 0) break;
+                    await dstStream.WriteAsync(buffer, 0, read, ct).ConfigureAwait(false);
+                    received += read;
+
+                    int pct = total > 0 ? (int)Math.Clamp(received * 100L / total, 0, 99) : 0;
+                    var now = DateTime.UtcNow;
+                    if (pct - lastPercent >= 2 || (now - lastPush).TotalMilliseconds >= 150)
+                    {
+                        lastPercent = pct;
+                        lastPush = now;
+                        SendEvent("app.updateProgress", new { stage = "downloading", percent = pct, received, total });
+                    }
                 }
             }
-        }
 
-        SendEvent("app.updateProgress", new { stage = "extracting", percent = 100 });
-        System.IO.Compression.ZipFile.ExtractToDirectory(zipPath, extractDir, true);
+            ct.ThrowIfCancellationRequested();
+            SendEvent("app.updateProgress", new { stage = "extracting", percent = 100 });
+            System.IO.Compression.ZipFile.ExtractToDirectory(zipPath, extractDir, true);
 
-        string sourceDir = extractDir;
-        if (!File.Exists(Path.Combine(sourceDir, "MeiHaoTime.exe")))
-        {
-            var subDirs = Directory.GetDirectories(extractDir);
-            if (subDirs.Length == 1 && File.Exists(Path.Combine(subDirs[0], "MeiHaoTime.exe")))
+            string sourceDir = extractDir;
+            if (!File.Exists(Path.Combine(sourceDir, "MeiHaoTime.exe")))
             {
-                sourceDir = subDirs[0];
+                var subDirs = Directory.GetDirectories(extractDir);
+                if (subDirs.Length == 1 && File.Exists(Path.Combine(subDirs[0], "MeiHaoTime.exe")))
+                {
+                    sourceDir = subDirs[0];
+                }
+            }
+
+            if (!File.Exists(Path.Combine(sourceDir, "MeiHaoTime.exe")))
+                throw new InvalidOperationException("更新包中未找到主程序 MeiHaoTime.exe");
+
+            _stagedUpdateDir = sourceDir;
+            _stagedUpdateVersion = targetVersion;
+
+            var readyJson = JsonSerializer.Serialize(new { version = targetVersion, sourceDir, readyAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+            await File.WriteAllTextAsync(Path.Combine(updateDir, "ready.json"), readyJson, Encoding.UTF8).ConfigureAwait(false);
+
+            SendEvent("app.updateProgress", new { stage = "ready", percent = 100, version = targetVersion });
+            return new { ok = true, ready = true, version = targetVersion };
+        }
+        catch (OperationCanceledException)
+        {
+            _stagedUpdateDir = null;
+            _stagedUpdateVersion = null;
+            try { if (Directory.Exists(updateDir)) Directory.Delete(updateDir, true); } catch { }
+            SendEvent("app.updateProgress", new { stage = "cancelled", percent = 0 });
+            return new { ok = false, cancelled = true };
+        }
+    }
+
+    private object CancelAppUpdate()
+    {
+        try { _updateCts?.Cancel(); } catch { }
+        return new { ok = true };
+    }
+
+    private async Task<object> InstallStagedUpdateAsync()
+    {
+        var updateDir = Path.Combine(_paths.DataRoot, "_update");
+        var sourceDir = _stagedUpdateDir;
+        if (string.IsNullOrWhiteSpace(sourceDir) || !File.Exists(Path.Combine(sourceDir, "MeiHaoTime.exe")))
+        {
+            var readyPath = Path.Combine(updateDir, "ready.json");
+            if (File.Exists(readyPath))
+            {
+                using var rDoc = JsonDocument.Parse(await File.ReadAllTextAsync(readyPath).ConfigureAwait(false));
+                sourceDir = rDoc.RootElement.TryGetProperty("sourceDir", out var rd) ? rd.GetString() : null;
             }
         }
 
-        if (!File.Exists(Path.Combine(sourceDir, "MeiHaoTime.exe")))
-            throw new InvalidOperationException("更新包中未找到主程序 MeiHaoTime.exe");
+        if (string.IsNullOrWhiteSpace(sourceDir) || !File.Exists(Path.Combine(sourceDir, "MeiHaoTime.exe")))
+            throw new InvalidOperationException("未找到已就绪的更新文件，请重新下载更新包");
 
         var appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var scriptPath = Path.Combine(updateDir, "apply-update.ps1");

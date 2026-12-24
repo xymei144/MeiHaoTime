@@ -4,7 +4,8 @@ import { openSourceSheet, openFolderManagerModal, renderSourceIconHtml, renderFo
 import { setFavSegment } from '../views/favorites.js';
 import { invalidateDiscoverCache } from '../views/discover.js';
 import { showToast, showConfirmDialog } from '../core/bridge.js';
-import { startAutoUpdate } from '../core/updater.js';
+import { installDownloadedUpdate } from '../core/updater.js';
+import { setActiveSettingsSection } from '../views/settings.js';
 import { escapeHtml } from './poster-card.js';
 
 let sidebarCollapsed = window.innerWidth < 900;
@@ -175,7 +176,14 @@ export function renderBottomNav() {
         <button class="pc-sb-item ${activeNav === 'settings' ? 'is-active' : ''}" data-sb-nav="settings" title="设置">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span>设置</span>
-          ${state.updateInfo?.hasUpdate ? `<span class="pc-sb-update-pill" id="sb-update-pill" title="发现新版本 v${escapeHtml(state.updateInfo.latestVersion)}，点击自动更新">有更新</span>` : ''}
+          ${(() => {
+            const u = state.updateInfo;
+            if (!u) return '';
+            if (u.readyToInstall) return `<span class="pc-sb-update-pill is-ready" id="sb-update-pill" title="v${escapeHtml(u.latestVersion)} 已下载就绪，点击安装重启">待安装</span>`;
+            if (u.downloading) return `<span class="pc-sb-update-pill" id="sb-update-pill" title="正在后台下载更新，点击查看进度">${u.stage === 'extracting' ? '解压中' : `${u.progress || 0}%`}</span>`;
+            if (u.hasUpdate) return `<span class="pc-sb-update-pill" id="sb-update-pill" title="发现新版本 v${escapeHtml(u.latestVersion)}，点击前往设置下载">有更新</span>`;
+            return '';
+          })()}
         </button>
       </div>
     </aside>
@@ -190,7 +198,14 @@ export function renderBottomNav() {
   host.querySelector('#sb-update-pill')?.addEventListener('click', (e) => {
     e.stopPropagation();
     e.preventDefault();
-    startAutoUpdate();
+    if (state.updateInfo?.readyToInstall) {
+      installDownloadedUpdate();
+      return;
+    }
+    setActiveSettingsSection('data');
+    clearRoutes();
+    state.tab = 'settings';
+    notify();
   });
 
   const newScroll = host.querySelector('.pc-sb-sources-scroll');
