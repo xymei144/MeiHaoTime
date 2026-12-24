@@ -1,5 +1,129 @@
 import { callHost } from './bridge.js';
 import { state } from './state.js';
+import { cleanMediaTitle, scoreMatchCandidate } from './matcher.js';
+
+const ARTWORK_CACHE_KEY = 'artwork_cache';
+const ARTWORK_MAX_ITEMS = 2000;
+const ARTWORK_HIT_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const ARTWORK_MISS_TTL_MS = 3 * 24 * 60 * 60 * 1000;
+const ARTWORK_DETAIL_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+const artworkCache = new Map();
+let artworkCacheLoaded = false;
+let artworkSaveTimer = null;
+const artworkInFlight = new Map();
+
+function normalizeArtworkTitle(title = '') {
+  return cleanMediaTitle(title)
+    .toLowerCase()
+    .replace(/[\s·:：\-_.,，。!！?？'"“”‘’()（）\[\]【】]+/g, '');
+}
+
+function makeArtworkKey(title = '', year = '') {
+  const norm = normalizeArtworkTitle(title);
+  if (!norm) return '';
+  const y = String(year || '').trim().slice(0, 4);
+  return y ? `${norm}|${y}` : norm;
+}
+
+function isArtworkEntryValid(entry, now = Date.now()) {
+  if (!entry || !entry.ts) return false;
+  if (entry.found) return (now - entry.ts) < ARTWORK_HIT_TTL_MS;
+  if (entry.fallback) return (now - entry.ts) < ARTWORK_DETAIL_TTL_MS;
+  return (now - entry.ts) < ARTWORK_MISS_TTL_MS;
+}
+
+export async function loadArtworkCache() {
+  if (artworkCacheLoaded) return;
+  artworkCacheLoaded = true;
+  try {
+    const raw = await callHost('storage.get', { key: ARTWORK_CACHE_KEY });
+    if (!raw) return;
+    const obj = JSON.parse(raw);
+    const now = Date.now();
+    for (const [k, v] of Object.entries(obj || {})) {
+      if (isArtworkEntryValid(v, now)) {
+        artworkCache.set(k, v);
+      }
+    }
+  } catch { }
+}
+
+function scheduleSaveArtworkCache() {
+  if (artworkSaveTimer) clearTimeout(artworkSaveTimer);
+  artworkSaveTimer = setTimeout(async () => {
+    try {
+      const now = Date.now();
+      const entries = [...artworkCache.entries()]
+        .filter(([, v]) => isArtworkEntryValid(v, now))
+        .sort((a, b) => (b[1]?.lastAccess || b[1]?.ts || 0) - (a[1]?.lastAccess || a[1]?.ts || 0))
+        .slice(0, ARTWORK_MAX_ITEMS);
+      const obj = {};
+      for (const [k, v] of entries) {
+        obj[k] = v;
+      }
+      await callHost('storage.set', { key: ARTWORK_CACHE_KEY, value: JSON.stringify(obj) });
+    } catch { }
+  }, 800);
+}
+
+export function getCachedArtwork(title = '', year = '') {
+  const keyWithYear = makeArtworkKey(title, year);
+  const keyNoYear = makeArtworkKey(title, '');
+  if (!keyNoYear) return null;
+  const now = Date.now();
+  const candidates = keyWithYear && keyWithYear !== keyNoYear ? [keyWithYear, keyNoYear] : [keyNoYear];
+  for (const k of candidates) {
+    const entry = artworkCache.get(k);
+    if (entry && isArtworkEntryValid(entry, now)) {
+      entry.lastAccess = now;
+      return entry;
+    }
+  }
+  return null;
+}
+
+export async function saveSourceFallbackArtwork(title = '', year = '', patch = {}) {
+  await loadArtworkCache();
+  const key = makeArtworkKey(title, year) || makeArtworkKey(title, '');
+  if (!key) return;
+  const now = Date.now();
+  const prev = artworkCache.get(key);
+  if (prev?.found && isArtworkEntryValid(prev, now)) return;
+  artworkCache.set(key, {
+    found: false,
+    ts: now,
+    lastAccess: now,
+    fallback: {
+      overview: patch.overview || prev?.fallback?.overview || '',
+      rating: patch.rating || prev?.fallback?.rating || '',
+      year: patch.year || prev?.fallback?.year || '',
+      genres: patch.genres?.length ? patch.genres : (prev?.fallback?.genres || [])
+    }
+  });
+  scheduleSaveArtworkCache();
+}
+
+export async function clearArtworkCache() {
+  artworkCache.clear();
+  artworkCacheLoaded = true;
+  if (artworkSaveTimer) {
+    clearTimeout(artworkSaveTimer);
+    artworkSaveTimer = null;
+  }
+  try {
+    await callHost('storage.set', { key: ARTWORK_CACHE_KEY, value: '{}' });
+  } catch { }
+}
+
+export function getArtworkCacheCount() {
+  const now = Date.now();
+  let count = 0;
+  for (const v of artworkCache.values()) {
+    if (isArtworkEntryValid(v, now) && (v.found || v.fallback)) count++;
+  }
+  return count;
+}
 
 const MHT_TMDB_PRIMARY = 'https://tmdb.quswer.com';
 const MHT_TMDB_GATEWAY = 'https://recommend.feifeiduck.com/tmdb';
@@ -120,7 +244,7 @@ export function mapTmdbCard(raw, forcedType) {
     subtitle: [year, typeLabel].filter(Boolean).join(' · '),
     year,
     rating: raw.vote_average ? Number(raw.vote_average).toFixed(1) : '',
-    poster: raw.poster_path ? tmdbImgUrl(raw.poster_path, 'w500') : '',
+    poster: raw.poster_path ? tmdbImgUrl(raw.poster_path, 'w780') : '',
     backdrop: raw.backdrop_path ? tmdbImgUrl(raw.backdrop_path, 'w1280') : '',
     overview: raw.overview || '',
     genres
@@ -198,7 +322,7 @@ export async function loadTmdbDetail(mediaType, id) {
   const cast = (data.credits?.cast || []).slice(0, 16).map(c => ({
     name: c.name,
     role: c.character || '',
-    avatar: c.profile_path ? tmdbImgUrl(c.profile_path, 'w185') : ''
+    avatar: c.profile_path ? tmdbImgUrl(c.profile_path, 'w300') : ''
   }));
 
   const directors = (data.credits?.crew || []).filter(c => c.job === 'Director').map(c => c.name);
@@ -277,7 +401,7 @@ export async function loadTmdbDetail(mediaType, id) {
     trailers,
     metaLine: [year, typeLabel, ...genres.slice(0, 3), runtime].filter(Boolean).join(' · '),
     rating: data.vote_average ? Number(data.vote_average).toFixed(1) : '',
-    poster: data.poster_path ? tmdbImgUrl(data.poster_path, 'w500') : '',
+    poster: data.poster_path ? tmdbImgUrl(data.poster_path, 'w780') : '',
     backdrop: data.backdrop_path ? tmdbImgUrl(data.backdrop_path, 'w1280') : '',
     overview: data.overview || '暂无简介',
     cast,
@@ -298,7 +422,7 @@ export async function loadTmdbSeason(tvId, seasonNumber) {
     name: ep.name || `第 ${ep.episode_number} 集`,
     airDate: ep.air_date || '',
     overview: ep.overview || '',
-    still: ep.still_path ? tmdbImgUrl(ep.still_path, 'w300') : ''
+    still: ep.still_path ? tmdbImgUrl(ep.still_path, 'w780') : ''
   }));
 }
 
@@ -307,4 +431,79 @@ export async function searchTmdb(query) {
   return (data.results || [])
     .filter(x => x.media_type === 'movie' || x.media_type === 'tv')
     .map(x => mapTmdbCard(x));
+}
+
+export async function enrichArtworkByTitle(title = '', year = '') {
+  await loadArtworkCache();
+  const cached = getCachedArtwork(title, year);
+  if (cached && cached.found) return cached;
+  if (cached && !cached.found && !cached.fallback) return cached;
+
+  const key = makeArtworkKey(title, year) || makeArtworkKey(title, '');
+  if (!key) return { found: false };
+  if (artworkInFlight.has(key)) return artworkInFlight.get(key);
+
+  const task = (async () => {
+    const now = Date.now();
+    try {
+      const query = cleanMediaTitle(title);
+      if (!query) return { found: false };
+      const candidates = await searchTmdb(query);
+      let best = null;
+      let bestScore = -1;
+      for (const c of (candidates || []).slice(0, 6)) {
+        const s = scoreMatchCandidate(query, year, c.title, c.year || '');
+        if (s > bestScore) {
+          bestScore = s;
+          best = c;
+        }
+      }
+      if (!best || bestScore < 40) {
+        const miss = { found: false, ts: now, lastAccess: now, fallback: cached?.fallback || null };
+        artworkCache.set(key, miss);
+        scheduleSaveArtworkCache();
+        return miss;
+      }
+
+      let backdrop = best.backdrop || '';
+      let logoUrl = '';
+      try {
+        const imgs = await tmdbFetch(`/${best.mediaType}/${best.id}/images`, { include_image_language: 'zh,en,null' });
+        const logo = (imgs?.logos || []).find(l => l.iso_639_1 === 'zh') || (imgs?.logos || [])[0];
+        if (logo?.file_path) logoUrl = tmdbImgUrl(logo.file_path, 'w500');
+        if (!backdrop && imgs?.backdrops?.[0]?.file_path) {
+          backdrop = tmdbImgUrl(imgs.backdrops[0].file_path, 'w1280');
+        }
+      } catch { }
+
+      const hit = {
+        found: true,
+        tmdbId: best.id,
+        mediaType: best.mediaType,
+        backdrop,
+        poster: best.poster || '',
+        logoUrl,
+        rating: best.rating || '',
+        year: best.year || '',
+        genres: best.genres || [],
+        overview: best.overview || '',
+        ts: now,
+        lastAccess: now
+      };
+      artworkCache.set(key, hit);
+      const noYearKey = makeArtworkKey(title, '');
+      if (noYearKey && noYearKey !== key && !artworkCache.has(noYearKey)) {
+        artworkCache.set(noYearKey, hit);
+      }
+      scheduleSaveArtworkCache();
+      return hit;
+    } catch {
+      return cached || { found: false };
+    } finally {
+      artworkInFlight.delete(key);
+    }
+  })();
+
+  artworkInFlight.set(key, task);
+  return task;
 }

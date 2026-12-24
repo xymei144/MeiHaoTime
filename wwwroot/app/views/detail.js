@@ -1,5 +1,5 @@
-import { state, notify, toggleFavorite, isFavorite, pushHistory, findSharedProgress, pushRoute, popRoute } from '../core/state.js';
-import { loadTmdbDetail, loadTmdbSeason, searchTmdb } from '../core/tmdb.js';
+import { state, notify, toggleFavorite, isFavorite, findSharedProgress, pushRoute, popRoute } from '../core/state.js';
+import { loadTmdbDetail, loadTmdbSeason, searchTmdb, loadArtworkCache, getCachedArtwork } from '../core/tmdb.js';
 import { loadZhuixinDetail } from '../core/zhuixin.js';
 import { findSourceById, loadJsSourceDetail, resolveJsSourcePlay, searchJsSource, parseVodResponse } from '../core/source-runtime.js';
 import { cleanMediaTitle, scoreMatchCandidate, isLikelyTrailer } from '../core/matcher.js';
@@ -39,14 +39,25 @@ function sortSourcesBySpeed(list) {
 
 export async function renderDetail(root, params) {
   const baseItem = params.item;
+  await loadArtworkCache();
+  const cachedArt = (baseItem.sourceId !== 'tmdb' && !baseItem.isLive && !baseItem.isAudio && !baseItem.isSquare)
+    ? getCachedArtwork(baseItem.title, baseItem.year || '')
+    : null;
   let detail = {
     ...baseItem,
     playSourceId: baseItem.sourceId,
+    backdrop: (cachedArt?.found && cachedArt.backdrop) ? cachedArt.backdrop : (baseItem.backdrop || ''),
+    poster: (cachedArt?.found && cachedArt.poster) ? cachedArt.poster : (baseItem.poster || ''),
+    logoUrl: baseItem.logoUrl || cachedArt?.logoUrl || '',
+    tmdbRating: cachedArt?.found ? (cachedArt.rating || '') : '',
+    _hasTrueBackdrop: !!(cachedArt?.found && cachedArt.backdrop) || baseItem.sourceId === 'tmdb',
     metaLine: baseItem.subtitle || '',
-    overview: baseItem.overview || '正在加载详情...',
+    overview: (baseItem.overview && baseItem.overview !== baseItem.subtitle)
+      ? baseItem.overview
+      : (cachedArt?.overview || cachedArt?.fallback?.overview || '正在加载详情...'),
     cast: [],
     seasons: [],
-    genres: baseItem.genres || [],
+    genres: baseItem.genres?.length ? baseItem.genres : (cachedArt?.genres || cachedArt?.fallback?.genres || []),
     countries: [],
     trailers: [],
     artwork: { posters: [], backdrops: [], logos: [] },
@@ -64,8 +75,6 @@ export async function renderDetail(root, params) {
   let loadError = '';
   let moreMenuOpen = false;
   const isAlive = () => state.route?.name === 'detail' && state.route?.params?.item === baseItem;
-
-  pushHistory(baseItem);
 
   const draw = () => {
     const fav = isFavorite(detail);
@@ -128,13 +137,13 @@ export async function renderDetail(root, params) {
 
       <section class="detail-hero-banner">
         ${heroBannerUrl ? `
-          <div class="detail-backdrop-banner">
-            <img src="${escapeAttr(heroBannerUrl)}" data-orig-src="${escapeAttr(heroBannerUrl)}" referrerpolicy="no-referrer" alt="" onerror="window.__wbImgError && window.__wbImgError(this)" />
+          <div class="detail-backdrop-banner ${(!detail._hasTrueBackdrop && (!detail.backdrop || detail.backdrop === detail.poster)) ? 'is-poster-fallback' : ''}">
+            <img src="${escapeAttr(heroBannerUrl)}" data-orig-src="${escapeAttr(heroBannerUrl)}" referrerpolicy="no-referrer" alt="" onload="if(this.naturalWidth&&this.naturalHeight&&this.naturalWidth<this.naturalHeight*1.15){this.parentElement?.classList.add('is-poster-fallback');}" onerror="window.__mhtImgError && window.__mhtImgError(this)" />
           </div>
         ` : ''}
         <div class="detail-hero-inner">
           ${detail.poster
-            ? `<img id="detail-poster-zoom" class="detail-hero-poster ${isSquare ? 'is-square' : ''}" src="${escapeAttr(detail.poster)}" data-orig-src="${escapeAttr(detail.poster)}" referrerpolicy="no-referrer" alt="" onerror="window.__wbImgError && window.__wbImgError(this)" />`
+            ? `<img id="detail-poster-zoom" class="detail-hero-poster ${isSquare ? 'is-square' : ''}" src="${escapeAttr(detail.poster)}" data-orig-src="${escapeAttr(detail.poster)}" referrerpolicy="no-referrer" alt="" onerror="window.__mhtImgError && window.__mhtImgError(this)" />`
             : `<div class="detail-hero-poster ${isSquare ? 'is-square' : ''}"></div>`}
           <div class="detail-hero-body">
             <h1 class="detail-hero-title">${escapeHtml(detail.title)}</h1>
@@ -200,10 +209,11 @@ export async function renderDetail(root, params) {
         <div class="${infoCells.length > 0 ? 'detail-overview-grid' : ''}">
           <section class="detail-card">
             <h2 class="detail-section-title">剧情简介</h2>
-            <p style="color:var(--text-secondary);font-size:13.5px;line-height:1.7;${expandOverview ? '' : 'display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;'}">${escapeHtml(detail.overview)}</p>
-            ${detail.overview && detail.overview.length > 90 ? `
-              <button id="toggle-overview" style="margin-top:8px;background:none;border:none;color:var(--accent-primary);font-size:12.5px;cursor:pointer;">${expandOverview ? '收起简介 ∧' : '展开简介 ∨'}</button>
-            ` : ''}
+            <p id="detail-overview-text" style="color:var(--text-secondary);font-size:13.5px;line-height:1.7;${expandOverview ? '' : 'display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;'}">${escapeHtml(detail.overview)}</p>
+            <button id="toggle-overview" class="detail-overview-toggle ${expandOverview ? 'is-expanded' : ''}" style="display:${expandOverview ? 'inline-flex' : 'none'};">
+              <span>${expandOverview ? '收起简介' : '展开简介'}</span>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
           </section>
           ${infoCells.length > 0 ? `
             <section class="detail-card">
@@ -254,7 +264,7 @@ export async function renderDetail(root, params) {
               ${detail.cast.map(c => `
                 <div class="cast-item" data-search-cast="${escapeAttr(c.name)}">
                   ${c.avatar
-                    ? `<img class="cast-avatar" src="${escapeAttr(c.avatar)}" data-orig-src="${escapeAttr(c.avatar)}" referrerpolicy="no-referrer" alt="" onerror="if(window.__wbImgError&&this.dataset.proxied!=='1'){window.__wbImgError(this);return;}this.style.display='none';this.nextElementSibling.style.display='grid';" /><div class="cast-avatar-fallback" style="display:none;">${escapeHtml((c.name || '?').slice(0, 1))}</div>`
+                    ? `<img class="cast-avatar" src="${escapeAttr(c.avatar)}" data-orig-src="${escapeAttr(c.avatar)}" referrerpolicy="no-referrer" alt="" onerror="if(window.__mhtImgError&&this.dataset.proxied!=='1'){window.__mhtImgError(this);return;}this.style.display='none';this.nextElementSibling.style.display='grid';" /><div class="cast-avatar-fallback" style="display:none;">${escapeHtml((c.name || '?').slice(0, 1))}</div>`
                     : `<div class="cast-avatar-fallback">${escapeHtml((c.name || '?').slice(0, 1))}</div>`}
                   <div class="cast-name" title="${escapeAttr(c.name)}">${escapeHtml(c.name)}</div>
                   <div class="cast-role" title="${escapeAttr(c.role)}">${escapeHtml(c.role)}</div>
@@ -281,7 +291,7 @@ export async function renderDetail(root, params) {
             <div class="rail-track" id="detail-track-art">
               ${artList.slice(0, 12).map((url, idx) => `
                 <div style="flex:0 0 ${activeArtTab === 'posters' ? '132px' : '220px'};height:184px;border-radius:12px;overflow:hidden;background:var(--bg-surface);cursor:pointer;" data-open-art="${idx}">
-                  <img src="${escapeAttr(url)}" data-orig-src="${escapeAttr(url)}" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;" onerror="if(window.__wbImgError&&this.dataset.proxied!=='1'){window.__wbImgError(this);return;}this.parentElement.style.display='none'" />
+                  <img src="${escapeAttr(url)}" data-orig-src="${escapeAttr(url)}" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;" onerror="if(window.__mhtImgError&&this.dataset.proxied!=='1'){window.__mhtImgError(this);return;}this.parentElement.style.display='none'" />
                 </div>
               `).join('')}
             </div>
@@ -358,6 +368,15 @@ export async function renderDetail(root, params) {
     });
 
     root.querySelector('#toggle-overview')?.addEventListener('click', () => { expandOverview = !expandOverview; draw(); });
+    if (!expandOverview) {
+      requestAnimationFrame(() => {
+        const descEl = root.querySelector('#detail-overview-text');
+        const btnEl = root.querySelector('#toggle-overview');
+        if (descEl && btnEl && descEl.scrollHeight > descEl.clientHeight + 2) {
+          btnEl.style.display = 'inline-flex';
+        }
+      });
+    }
     root.querySelector('#detail-sort-ep')?.addEventListener('click', () => { reverseOrder = !reverseOrder; draw(); });
 
     root.querySelector('#detail-fav-btn')?.addEventListener('click', async () => {
@@ -672,9 +691,10 @@ export async function renderDetail(root, params) {
         ...detail,
         tmdbId: tmdb.id,
         tmdbRating: tmdb.rating || '',
-        backdrop: detail.backdrop || tmdb.backdrop || '',
-        poster: detail.poster || tmdb.poster || '',
-        logoUrl: detail.logoUrl || tmdb.logoUrl || '',
+        backdrop: tmdb.backdrop || detail.backdrop || '',
+        _hasTrueBackdrop: !!(tmdb.backdrop || detail._hasTrueBackdrop),
+        poster: tmdb.poster || detail.poster || '',
+        logoUrl: tmdb.logoUrl || detail.logoUrl || '',
         tagline: detail.tagline || tmdb.tagline || '',
         originalTitle: detail.originalTitle || tmdb.originalTitle || '',
         director: detail.director || tmdb.director || '',

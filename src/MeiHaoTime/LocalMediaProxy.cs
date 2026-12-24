@@ -19,6 +19,9 @@ public sealed class LocalMediaProxy : IDisposable
     private readonly string _iconCacheDir;
     private string? _proxyUrl;
     private DateTime _proxyCheckedAt = DateTime.MinValue;
+    private HttpClient? _proxyHttp;
+    private string? _proxyHttpUrl;
+    private readonly object _proxyHttpLock = new();
 
     public int Port { get; }
     public string BaseUrl => $"http://127.0.0.1:{Port}";
@@ -36,9 +39,33 @@ public sealed class LocalMediaProxy : IDisposable
             AutomaticDecompression = DecompressionMethods.All,
             AllowAutoRedirect = true,
             UseCookies = false,
+            MaxConnectionsPerServer = 64,
             ServerCertificateCustomValidationCallback = (_, _, _, _) => true
         };
-        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(45) };
+        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
+    }
+
+    private HttpClient GetOrCreateProxyClient(string proxyUrl)
+    {
+        lock (_proxyHttpLock)
+        {
+            if (_proxyHttp != null && string.Equals(_proxyHttpUrl, proxyUrl, StringComparison.OrdinalIgnoreCase))
+                return _proxyHttp;
+            _proxyHttp?.Dispose();
+            var h = new HttpClientHandler
+            {
+                AutomaticDecompression = DecompressionMethods.All,
+                AllowAutoRedirect = true,
+                UseCookies = false,
+                MaxConnectionsPerServer = 64,
+                Proxy = new WebProxy(proxyUrl),
+                UseProxy = true,
+                ServerCertificateCustomValidationCallback = (_, _, _, _) => true
+            };
+            _proxyHttp = new HttpClient(h) { Timeout = TimeSpan.FromSeconds(10) };
+            _proxyHttpUrl = proxyUrl;
+            return _proxyHttp;
+        }
     }
 
     public void Start()
@@ -254,11 +281,14 @@ public sealed class LocalMediaProxy : IDisposable
             using var doc = JsonDocument.Parse(body);
             var manifest = doc.RootElement.GetProperty("manifest").GetString() ?? "";
             var baseUrl = doc.RootElement.GetProperty("baseUrl").GetString() ?? "";
+            var reqId = doc.RootElement.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String
+                ? (idEl.GetString() ?? "").Trim()
+                : "";
             string? hdrB64 = null;
             if (doc.RootElement.TryGetProperty("headers", out var hEl) && hEl.ValueKind == JsonValueKind.Object)
                 hdrB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(hEl.GetRawText()));
 
-            var id = Guid.NewGuid().ToString("N")[..12];
+            var id = string.IsNullOrEmpty(reqId) ? Guid.NewGuid().ToString("N")[..12] : reqId;
             _memoryHls[id] = (manifest, baseUrl, hdrB64);
             var json = JsonSerializer.Serialize(new { id, url = $"{BaseUrl}/memory-hls?id={id}" });
             var outBytes = Encoding.UTF8.GetBytes(json);
@@ -279,6 +309,7 @@ public sealed class LocalMediaProxy : IDisposable
         }
         var rewritten = RewriteM3u8(entry.Manifest, entry.BaseUrl, entry.HeadersB64);
         var buf = Encoding.UTF8.GetBytes(rewritten);
+        res.Headers["Cache-Control"] = "no-store, no-cache";
         res.ContentType = "application/vnd.apple.mpegurl; charset=utf-8";
         res.ContentLength64 = buf.Length;
         await res.OutputStream.WriteAsync(buf).ConfigureAwait(false);
@@ -411,7 +442,10 @@ public sealed class LocalMediaProxy : IDisposable
                     if (hdrs != null)
                     {
                         foreach (var kv in hdrs)
+                        {
+                            m.Headers.Remove(kv.Key);
                             m.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+                        }
                     }
                 }
                 catch { }
@@ -420,7 +454,6 @@ public sealed class LocalMediaProxy : IDisposable
         }
 
         HttpResponseMessage? upstream = null;
-        HttpClient? proxyClient = null;
         try
         {
             try
@@ -430,23 +463,14 @@ public sealed class LocalMediaProxy : IDisposable
             }
             catch { }
 
-            if (upstream == null || !upstream.IsSuccessStatusCode)
+            if (upstream == null || (!upstream.IsSuccessStatusCode && upstream.StatusCode != HttpStatusCode.NotFound))
             {
                 var lp = await GetLocalProxyAsync().ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(lp))
                 {
-                    var h = new HttpClientHandler
-                    {
-                        AutomaticDecompression = DecompressionMethods.All,
-                        AllowAutoRedirect = true,
-                        UseCookies = false,
-                        Proxy = new WebProxy(lp),
-                        UseProxy = true,
-                        ServerCertificateCustomValidationCallback = (_, _, _, _) => true
-                    };
-                    proxyClient = new HttpClient(h) { Timeout = TimeSpan.FromSeconds(25) };
+                    var pClient = GetOrCreateProxyClient(lp);
                     using var msg2 = BuildMsg();
-                    var pRes = await proxyClient.SendAsync(msg2, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                    var pRes = await pClient.SendAsync(msg2, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
                     if (pRes.IsSuccessStatusCode || upstream == null)
                     {
                         upstream?.Dispose();
@@ -478,10 +502,12 @@ public sealed class LocalMediaProxy : IDisposable
             if (contentType.Contains("mpegurl", StringComparison.OrdinalIgnoreCase) ||
                 targetUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase))
             {
+                var effectiveUrl = upstream.RequestMessage?.RequestUri?.ToString() ?? targetUrl;
                 var text = await upstream.Content.ReadAsStringAsync().ConfigureAwait(false);
                 var adFilter = query["adFilter"] == "1";
-                var rewritten = RewriteM3u8(text, targetUrl, headersJson, adFilter);
+                var rewritten = RewriteM3u8(text, effectiveUrl, headersJson, adFilter);
                 var buf = Encoding.UTF8.GetBytes(rewritten);
+                res.Headers["Cache-Control"] = "no-store, no-cache";
                 res.ContentType = "application/vnd.apple.mpegurl; charset=utf-8";
                 res.ContentLength64 = buf.Length;
                 await res.OutputStream.WriteAsync(buf).ConfigureAwait(false);
@@ -522,7 +548,6 @@ public sealed class LocalMediaProxy : IDisposable
         finally
         {
             upstream?.Dispose();
-            proxyClient?.Dispose();
         }
     }
 

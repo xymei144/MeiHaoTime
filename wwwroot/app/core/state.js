@@ -42,7 +42,8 @@ export const DEFAULT_SETTINGS = {
   imageCacheMb: 256,
   downloadConcurrency: 4,   // 2 | 4 | 6
   httpProxy: '',
-  navLayout: 'sidebar',     // sidebar | bottom
+  navLayout: 'sidebar',     // sidebar
+  sourceSheetLayout: 'card', // card | list | compact
   uiStyle: 'glass',         // glass | pure
   windowSizeMode: 'auto',   // auto | remember | maximized | custom
   windowCustomWidth: 1440,
@@ -123,7 +124,25 @@ export const state = {
   history: [],
   searchHistory: [],
   downloads: [],
-  apiCache: new Map()
+  apiCache: new Map(),
+  updateInfo: {
+    checked: false,
+    checking: false,
+    hasUpdate: false,
+    noRelease: false,
+    currentVersion: BUILD_INFO.version,
+    latestVersion: '',
+    releaseName: '',
+    notes: '',
+    downloadUrl: '',
+    assetName: '',
+    assetSize: 0,
+    htmlUrl: '',
+    downloading: false,
+    stage: '',
+    progress: 0,
+    error: ''
+  }
 };
 
 const subscribers = new Set();
@@ -205,7 +224,7 @@ export async function loadInitialState() {
       callHost('storage.get', { key: 'history' }),
       callHost('storage.get', { key: 'search_history' })
     ]);
-    if (rawSettings) state.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(rawSettings) };
+    if (rawSettings) state.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(rawSettings), navLayout: 'sidebar' };
     if (rawSources) {
       const parsed = JSON.parse(rawSources);
       state.sources = {

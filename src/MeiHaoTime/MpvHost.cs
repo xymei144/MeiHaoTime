@@ -7,6 +7,9 @@ public sealed class MpvHost : IDisposable
     private IntPtr _dll = IntPtr.Zero;
     private IntPtr _mpv = IntPtr.Zero;
     private readonly object _mpvLock = new();
+    private long _playGeneration;
+
+    public long PlayGeneration => Interlocked.Read(ref _playGeneration);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr MpvCreateDel();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int MpvInitDel(IntPtr ctx);
@@ -107,10 +110,16 @@ public sealed class MpvHost : IDisposable
             _setOption?.Invoke(_mpv, "demuxer-max-bytes", "128MiB");
             _setOption?.Invoke(_mpv, "demuxer-max-back-bytes", "64MiB");
             _setOption?.Invoke(_mpv, "demuxer-readahead-secs", "30");
-            _setOption?.Invoke(_mpv, "hr-seek", "yes");
+            _setOption?.Invoke(_mpv, "hr-seek", "no");
             _setOption?.Invoke(_mpv, "hr-seek-framedrop", "yes");
-            _setOption?.Invoke(_mpv, "cache-pause-initial", "no");
+            _setOption?.Invoke(_mpv, "demuxer-seekable-cache", "yes");
+            _setOption?.Invoke(_mpv, "cache-pause-initial", "yes");
             _setOption?.Invoke(_mpv, "cache-pause-wait", "0.5");
+            _setOption?.Invoke(_mpv, "video-sync", "audio");
+            _setOption?.Invoke(_mpv, "autosync", "30");
+            _setOption?.Invoke(_mpv, "framedrop", "vo");
+            _setOption?.Invoke(_mpv, "audio-pitch-correction", "yes");
+            _setOption?.Invoke(_mpv, "hls-bitrate", "max");
             _setOption?.Invoke(_mpv, "network-timeout", "15");
             _setOption?.Invoke(_mpv, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=2");
             if (_init!(_mpv) < 0)
@@ -123,24 +132,67 @@ public sealed class MpvHost : IDisposable
         }
     }
 
-    public bool Play(IntPtr hwnd, string url, Dictionary<string, string>? headers, bool hwdec, double startSec = 0)
+    public bool Play(IntPtr hwnd, string url, Dictionary<string, string>? headers, bool hwdec, double startSec = 0, bool isLive = false)
     {
-        if (!EnsureInitialized(hwnd, hwdec)) return false;
-        if (headers != null && headers.Count > 0)
+        Interlocked.Increment(ref _playGeneration);
+        lock (_mpvLock)
         {
-            var joined = string.Join(",", headers.Select(kv => $"{kv.Key}: {kv.Value}"));
-            _setProp?.Invoke(_mpv, "http-header-fields", joined);
-            if (headers.TryGetValue("User-Agent", out var ua))
-                _setProp?.Invoke(_mpv, "user-agent", ua);
+            if (!EnsureInitialized(hwnd, hwdec)) return false;
+
+            _setProp?.Invoke(_mpv, "http-header-fields", "");
+            _setProp?.Invoke(_mpv, "referrer", "");
+
+            if (headers != null && headers.Count > 0)
+            {
+                var extra = new List<string>();
+                foreach (var kv in headers)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Key) || string.IsNullOrWhiteSpace(kv.Value)) continue;
+                    if (kv.Key.Equals("User-Agent", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _setProp?.Invoke(_mpv, "user-agent", kv.Value);
+                    }
+                    else if (kv.Key.Equals("Referer", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _setProp?.Invoke(_mpv, "referrer", kv.Value);
+                    }
+                    else if (!kv.Value.Contains(',') && !kv.Value.Contains('\r') && !kv.Value.Contains('\n'))
+                    {
+                        extra.Add($"{kv.Key}: {kv.Value}");
+                    }
+                }
+                if (extra.Count > 0)
+                    _setProp?.Invoke(_mpv, "http-header-fields", string.Join(",", extra));
+            }
+
+            if (isLive)
+            {
+                _setProp?.Invoke(_mpv, "cache-pause-initial", "no");
+                _setProp?.Invoke(_mpv, "cache-pause", "no");
+                _setProp?.Invoke(_mpv, "cache-secs", "12");
+                _setProp?.Invoke(_mpv, "demuxer-readahead-secs", "8");
+                _setProp?.Invoke(_mpv, "hr-seek", "no");
+                _setProp?.Invoke(_mpv, "start", "none");
+            }
+            else
+            {
+                _setProp?.Invoke(_mpv, "cache-pause-initial", "yes");
+                _setProp?.Invoke(_mpv, "cache-pause", "yes");
+                _setProp?.Invoke(_mpv, "cache-secs", "60");
+                _setProp?.Invoke(_mpv, "demuxer-readahead-secs", "30");
+                _setProp?.Invoke(_mpv, "hr-seek", "no");
+                _setProp?.Invoke(_mpv, "start", startSec > 2
+                    ? startSec.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : "none");
+            }
+
+            _setProp?.Invoke(_mpv, "pause", "no");
+            return RunCommandAsync("loadfile", url, "replace") >= 0;
         }
-        _setProp?.Invoke(_mpv, "start", startSec > 2
-            ? startSec.ToString(System.Globalization.CultureInfo.InvariantCulture)
-            : "none");
-        return RunCommandAsync("loadfile", url, "replace") >= 0;
     }
 
     public void SetPause(bool paused) => SetProp("pause", paused ? "yes" : "no");
-    public void Seek(double seconds) => RunCommandAsync("seek", seconds.ToString(System.Globalization.CultureInfo.InvariantCulture), "absolute");
+    public void Seek(double seconds) => RunCommandAsync("seek", seconds.ToString(System.Globalization.CultureInfo.InvariantCulture), "absolute+keyframes");
     public void SetSpeed(double speed) => SetProp("speed", speed.ToString(System.Globalization.CultureInfo.InvariantCulture));
     public void SetVolume(double vol01) => SetProp("volume", Math.Clamp(vol01 * 100, 0, 100).ToString(System.Globalization.CultureInfo.InvariantCulture));
     public void SetProp(string name, string value)
@@ -208,9 +260,14 @@ public sealed class MpvHost : IDisposable
             SetProp(prop, string.IsNullOrWhiteSpace(id) ? "auto" : id);
     }
 
-    public void Stop()
+    public void Stop(long? expectedGeneration = null)
     {
-        if (_mpv != IntPtr.Zero) RunCommandAsync("stop");
+        lock (_mpvLock)
+        {
+            if (expectedGeneration.HasValue && expectedGeneration.Value != Interlocked.Read(ref _playGeneration))
+                return;
+            if (_mpv != IntPtr.Zero) RunCommandAsync("stop");
+        }
     }
 
     private int RunCommandAsync(params string[] args)

@@ -1,6 +1,6 @@
 import { state, saveSettings, notify, getSourceSortPref, setSourceSortPref, togglePinSource, isSourcePinned, isSourceAbnormal, sortSourcesList } from '../core/state.js';
 import { getAllHomeSources } from '../core/source-runtime.js';
-import { showToast } from '../core/bridge.js';
+import { showToast, showConfirmDialog } from '../core/bridge.js';
 import { escapeHtml, escapeAttr } from '../components/poster-card.js';
 
 function showFloatingMenu(x, y, items) {
@@ -301,6 +301,8 @@ export function openSourceSheet() {
     const sortPref = getSourceSortPref(sortKey);
     const filtered = sortSourcesList(filteredRaw, sortKey, curFolderObj ? curFolderObj.sourceIds : state.settings.allSourceOrder);
     const canDragHere = !filter && (activeCat === 'all' || !!curFolderObj);
+    const layoutMode = state.settings.sourceSheetLayout || 'card';
+    const gridCls = layoutMode === 'list' ? 'launcher-grid is-list' : (layoutMode === 'compact' ? 'launcher-grid is-compact' : 'launcher-grid');
 
     const renderCard = (item) => {
       const active = state.settings.homeSourceId === item.id;
@@ -309,15 +311,29 @@ export function openSourceSheet() {
       const ms = item.data?.lastCheck?.ok ? item.data.lastCheck.ms : null;
       const owner = folderOwner.get(item.id);
       const subLabel = (activeCat === 'all' && owner) ? owner.name : item.group;
+
+      if (layoutMode === 'compact') {
+        return `
+          <div class="launcher-item is-compact ${active ? 'is-active' : ''}" data-pick-source="${escapeAttr(item.id)}" ${canDragHere ? 'draggable="true"' : ''} style="${abnormal ? 'opacity:0.6;' : ''}" title="${escapeAttr(item.name)}">
+            ${renderSourceIconHtml(item, 42)}
+            <div style="width:100%;font-size:12px;font-weight:600;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;">
+              ${pinned ? '📌 ' : ''}${escapeHtml(item.name)}
+            </div>
+            <button class="launcher-item-move" data-pin-source="${escapeAttr(item.id)}" style="right:42px;${pinned ? 'opacity:1;color:var(--accent-primary);' : ''}" title="${pinned ? '取消置顶' : '固定置顶'}">${pinned ? '已钉' : '置顶'}</button>
+            <button class="launcher-item-move" data-move-source="${escapeAttr(item.id)}" title="归类到分类">归类</button>
+          </div>
+        `;
+      }
+
       return `
-        <div class="launcher-item ${active ? 'is-active' : ''}" data-pick-source="${escapeAttr(item.id)}" ${canDragHere ? 'draggable="true"' : ''} style="${abnormal ? 'opacity:0.62;' : ''}">
-          ${renderSourceIconHtml(item, 36)}
-          <div style="min-width:0;flex:1;">
-            <div style="display:flex;align-items:center;gap:4px;">
+        <div class="launcher-item ${layoutMode === 'list' ? 'is-list' : ''} ${active ? 'is-active' : ''}" data-pick-source="${escapeAttr(item.id)}" ${canDragHere ? 'draggable="true"' : ''} style="${abnormal ? 'opacity:0.62;' : ''}">
+          ${renderSourceIconHtml(item, layoutMode === 'list' ? 32 : 36)}
+          <div style="min-width:0;flex:1;${layoutMode === 'list' ? 'display:flex;align-items:center;justify-content:space-between;gap:10px;' : ''}">
+            <div style="display:flex;align-items:center;gap:4px;min-width:0;">
               ${pinned ? `<span style="color:var(--accent-primary);font-size:11px;flex:0 0 auto;" title="固定置顶">📌</span>` : ''}
               <span style="font-size:13.5px;font-weight:600;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.name)}</span>
             </div>
-            <div style="display:flex;align-items:center;gap:5px;margin-top:4px;overflow:hidden;">
+            <div style="display:flex;align-items:center;gap:5px;${layoutMode === 'list' ? 'margin-top:0;flex:0 0 auto;' : 'margin-top:4px;'}overflow:hidden;">
               <span class="launcher-badge" style="${owner && activeCat === 'all' ? 'color:var(--accent-primary);' : ''}">${escapeHtml(subLabel)}</span>
               ${abnormal ? `<span class="launcher-badge" style="color:var(--accent-danger);background:rgba(242,109,109,0.14);">异常</span>` : (ms ? `<span class="launcher-badge">${ms}ms</span>` : '')}
             </div>
@@ -361,13 +377,20 @@ export function openSourceSheet() {
               ${[['latency', '按延迟'], ['name', '按名称'], ['imported', '按导入时间']].map(([m, l]) =>
                 `<button class="sort-pill-btn ${sortPref.mode === m ? 'is-active' : ''}" data-sheet-sort="${m}">${l}</button>`
               ).join('')}
-              <span style="font-size:11px;color:var(--text-muted);margin-left:6px;">可直接拖动卡片排序</span>
+              <span style="font-size:11px;color:var(--text-muted);margin-left:6px;">${canDragHere ? '可直接拖动排序' : '切换到全部分类或自定义分类可拖动排序'}</span>
             </div>
-            <button class="sort-pill-btn ${sortPref.abnormalBottom ? 'is-active' : ''}" id="sheet-abnormal-bottom">异常源置底</button>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <div class="seg-control" id="sheet-view-mode">
+                ${[['card', '卡片'], ['list', '列表'], ['compact', '图标']].map(([m, l]) =>
+                  `<button class="seg-btn ${layoutMode === m ? 'is-active' : ''}" data-sheet-layout="${m}">${l}</button>`
+                ).join('')}
+              </div>
+              <button class="sort-pill-btn ${sortPref.abnormalBottom ? 'is-active' : ''}" id="sheet-abnormal-bottom">异常源置底</button>
+            </div>
           </div>
           <div class="launcher-body">
             ${filtered.length > 0
-              ? `<div class="launcher-grid">${filtered.map(renderCard).join('')}</div>`
+              ? `<div class="${gridCls}">${filtered.map(renderCard).join('')}</div>`
               : `<div style="text-align:center;color:var(--text-secondary);padding:48px 0;">没有匹配的内容源</div>`}
           </div>
         </div>
@@ -402,6 +425,10 @@ export function openSourceSheet() {
       await setSourceSortPref(sortKey, { abnormalBottom: !sortPref.abnormalBottom });
       render();
     });
+    modalRoot.querySelectorAll('[data-sheet-layout]').forEach(btn => btn.addEventListener('click', async () => {
+      await saveSettings({ sourceSheetLayout: btn.dataset.sheetLayout }, true);
+      render();
+    }));
     modalRoot.querySelectorAll('[data-pin-source]').forEach(btn => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -426,10 +453,19 @@ export function openSourceSheet() {
       const item = all.find(x => x.id === sid);
       if (canDragHere) {
         card.addEventListener('dragstart', () => { dragCardId = sid; card.style.opacity = '0.45'; });
-        card.addEventListener('dragend', () => { dragCardId = null; card.style.opacity = ''; });
-        card.addEventListener('dragover', (e) => { e.preventDefault(); });
+        card.addEventListener('dragend', () => {
+          dragCardId = null;
+          card.style.opacity = '';
+          modalRoot.querySelectorAll('.launcher-item.is-drag-over').forEach(el => el.classList.remove('is-drag-over'));
+        });
+        card.addEventListener('dragover', (e) => {
+          e.preventDefault();
+          if (dragCardId && dragCardId !== sid) card.classList.add('is-drag-over');
+        });
+        card.addEventListener('dragleave', () => card.classList.remove('is-drag-over'));
         card.addEventListener('drop', async (e) => {
           e.preventDefault();
+          card.classList.remove('is-drag-over');
           if (!dragCardId || dragCardId === sid) return;
           if (curFolderObj) {
             const ids = filtered.map(x => x.id);
@@ -882,7 +918,7 @@ export function openFolderManagerModal(initialEditId = null, preAssignSourceId =
       modalRoot.querySelectorAll('[data-fld-del]').forEach(btn => btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const f = folders.find(x => x.id === btn.dataset.fldDel);
-      if (!f || !window.confirm(`确定解散分类「${f.name}」？（内容源不会被删除，仅放回未分类）`)) return;
+      if (!f || !await showConfirmDialog({ title: '解散分类', message: `确定解散分类「${f.name}」？（内容源不会被删除，仅放回未分类）`, confirmText: '解散', danger: true })) return;
       folders = folders.filter(x => x.id !== f.id);
       if (selectedId === f.id) {
         selectedId = '__all__';

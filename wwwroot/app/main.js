@@ -7,10 +7,11 @@ import { renderSettings, renderSettingsSub } from './views/settings.js';
 import { renderSearch } from './views/search.js';
 import { renderMoreGrid } from './views/more.js';
 import { renderDetail } from './views/detail.js';
-import { renderPlayer } from './views/player.js';
+import { renderPlayer, disposeActivePlayer } from './views/player.js';
 import { renderAudioPlayer, updateMiniBar } from './views/audio-player.js';
 import { startReminderWatcher } from './core/m3u.js';
 import { autoMigrateExistingSources } from './core/source-runtime.js';
+import { checkForAppUpdate } from './core/updater.js';
 
 function renderApp() {
   const root = document.getElementById('view-root');
@@ -19,7 +20,11 @@ function renderApp() {
   const appEl = document.getElementById('app');
   const isPlayer = state.route?.name === 'player';
   appEl?.classList.toggle('is-player-route', isPlayer);
-  if (!isPlayer) appEl?.classList.remove('player-hud-hidden');
+  if (!isPlayer) {
+    disposeActivePlayer();
+    appEl?.classList.remove('player-hud-hidden');
+    appEl?.classList.remove('has-player-drawer');
+  }
   if (state.route || state.tab !== 'discover') appEl?.classList.remove('is-win-over-hero');
 
   renderBottomNav();
@@ -40,7 +45,7 @@ function renderApp() {
   return renderDiscover(root);
 }
 
-window.__wbImgError = function (img) {
+window.__mhtImgError = function (img) {
   if (!img) return;
   try {
     const fallbacks = img.dataset.fallbacks ? JSON.parse(img.dataset.fallbacks) : [];
@@ -124,6 +129,7 @@ async function boot() {
   autoMigrateExistingSources().then(changed => {
     if (changed) renderApp();
   }).catch(() => {});
+  setTimeout(() => { checkForAppUpdate({ silent: true }).catch(() => {}); }, 2500);
 }
 
 boot();

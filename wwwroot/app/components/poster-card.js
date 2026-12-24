@@ -36,7 +36,7 @@ export function renderPosterCard(item, idx = 0) {
         referrerpolicy="no-referrer"
         alt=""
         loading="lazy"
-        onerror="window.__wbImgError && window.__wbImgError(this)"
+        onerror="window.__mhtImgError && window.__mhtImgError(this)"
       />
       ${fallbackBoxHtml}
     `

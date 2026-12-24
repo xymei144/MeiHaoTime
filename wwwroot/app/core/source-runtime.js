@@ -157,16 +157,21 @@ export async function updateJsSourceSettings(source, newSettings) {
   return entry.meta;
 }
 
-export async function registerMemoryHls(manifest, baseUrl, headers = {}) {
+export async function registerMemoryHls(manifest, baseUrl, headers = {}, id = '') {
   const base = state.hostPaths.proxyBaseUrl;
   if (!base) return '';
   const res = await fetch(`${base}/memory-hls`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ manifest, baseUrl, headers })
+    body: JSON.stringify({ id: id || undefined, manifest, baseUrl, headers })
   });
   const data = await res.json();
   return data?.url || '';
+}
+
+export async function updateMemoryHls(id, manifest, baseUrl, headers = {}) {
+  if (!id) return '';
+  return registerMemoryHls(manifest, baseUrl, headers, id);
 }
 
 async function handleSandboxHostCall(method, params, sourceId) {

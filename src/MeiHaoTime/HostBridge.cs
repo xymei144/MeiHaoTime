@@ -183,6 +183,11 @@ public sealed class HostBridge : IDisposable
             "window.minimize" => OnUi(() => { _form.WindowState = FormWindowState.Minimized; return true; }),
             "window.maximize" => OnUi(() =>
             {
+                if (_form is MainForm mf && mf.IsFullscreen)
+                {
+                    mf.SetFullscreen(false);
+                    SyncMpvOverlay();
+                }
                 _form.WindowState = _form.WindowState == FormWindowState.Maximized
                     ? FormWindowState.Normal
                     : FormWindowState.Maximized;
@@ -190,7 +195,7 @@ public sealed class HostBridge : IDisposable
             }),
             "window.close" => OnUi(() => { _form.Close(); return true; }),
             "window.startResize" => OnUi(() => StartWindowResize(payload.TryGetProperty("dir", out var dEl) ? (dEl.GetString() ?? "") : "")),
-            "window.fullscreen" => OnUi(() => ToggleFullscreen()),
+            "window.fullscreen" => OnUi(() => ToggleFullscreen(payload)),
             "window.setTopMost" => OnUi(() => { _form.TopMost = payload.TryGetProperty("topMost", out var tm) && tm.GetBoolean(); return _form.TopMost; }),
             "window.getState" => OnUi(() =>
             {
@@ -198,7 +203,7 @@ public sealed class HostBridge : IDisposable
                 return new
                 {
                     maximized = _form.WindowState == FormWindowState.Maximized,
-                    fullscreen = _isFullscreen,
+                    fullscreen = (_form as MainForm)?.IsFullscreen ?? false,
                     topMost = _form.TopMost,
                     width = _form.Width,
                     height = _form.Height,
@@ -222,7 +227,7 @@ public sealed class HostBridge : IDisposable
 
             // MPV native engine (non-UI libmpv calls run off the WinForms UI thread)
             "mpv.available" => _mpv.IsAvailable,
-            "mpv.play" => OnUi(() => MpvPlay(payload)),
+            "mpv.play" => await MpvPlayAsync(payload).ConfigureAwait(false),
             "mpv.pause" => MpvPauseOffUi(payload),
             "mpv.seek" => MpvSeekOffUi(payload),
             "mpv.setProp" => MpvSetPropOffUi(payload),
@@ -295,31 +300,25 @@ public sealed class HostBridge : IDisposable
             "browserSession.open" => OnUi(() => OpenBrowserSession(payload)),
             "browserSession.close" => OnUi(() => CloseBrowserSession(payload)),
 
-            // System
+            // System & Updater
             "system.openExternal" => OpenExternal(payload),
             "system.openExternalPlayer" => OpenExternal(payload),
+            "app.checkUpdate" => await CheckAppUpdateAsync(payload).ConfigureAwait(false),
+            "app.applyUpdate" => await ApplyAppUpdateAsync(payload).ConfigureAwait(false),
             _ => throw new NotSupportedException($"Unknown bridge action: {action}")
         };
     }
 
-    private bool _isFullscreen;
-    private FormWindowState _prevState = FormWindowState.Normal;
-
-    private bool ToggleFullscreen()
+    private bool ToggleFullscreen(JsonElement payload)
     {
-        if (!_isFullscreen)
-        {
-            _prevState = _form.WindowState;
-            _form.WindowState = FormWindowState.Normal;
-            _form.WindowState = FormWindowState.Maximized;
-            _isFullscreen = true;
-        }
-        else
-        {
-            _form.WindowState = _prevState == FormWindowState.Maximized ? FormWindowState.Maximized : FormWindowState.Normal;
-            _isFullscreen = false;
-        }
-        return _isFullscreen;
+        if (_form is not MainForm mf) return false;
+        bool result = payload.ValueKind == JsonValueKind.Object &&
+                      payload.TryGetProperty("enable", out var enEl) &&
+                      (enEl.ValueKind == JsonValueKind.True || enEl.ValueKind == JsonValueKind.False)
+            ? mf.SetFullscreen(enEl.GetBoolean())
+            : mf.ToggleFullscreen();
+        SyncMpvOverlay();
+        return result;
     }
 
     private T OnUi<T>(Func<T> fn)
@@ -1384,11 +1383,12 @@ public sealed class HostBridge : IDisposable
         return added;
     }
 
-    private bool MpvPlay(JsonElement p)
+    private async Task<bool> MpvPlayAsync(JsonElement p)
     {
         if (!_mpv.IsAvailable) return false;
         var url = p.GetProperty("url").GetString() ?? "";
         var hwdec = !p.TryGetProperty("hwdec", out var hw) || hw.GetBoolean();
+        var isLive = p.TryGetProperty("isLive", out var lv) && lv.GetBoolean();
         double startSec = p.TryGetProperty("startSec", out var ss) ? ss.GetDouble() : 0;
         Dictionary<string, string>? hdrs = null;
         if (p.TryGetProperty("headers", out var hEl) && hEl.ValueKind == JsonValueKind.Object)
@@ -1397,18 +1397,28 @@ public sealed class HostBridge : IDisposable
             foreach (var prop in hEl.EnumerateObject())
                 if (prop.Value.ValueKind == JsonValueKind.String) hdrs[prop.Name] = prop.Value.GetString() ?? "";
         }
-        _mpvPanel.Dock = DockStyle.Fill;
-        _mpvPanel.Visible = true;
-        _mpvPanel.BringToFront();
-        _webView.DefaultBackgroundColor = Color.Transparent;
-        var played = _mpv.Play(_mpvPanel.Handle, url, hdrs, hwdec, startSec);
-        try
+
+        var hwnd = OnUi(() =>
         {
-            EnsureMpvOverlay();
-            SyncMpvOverlay();
-        }
-        catch { }
-        return played;
+            if (_mpvPanel.Dock != DockStyle.None || _mpvPanel.Width <= 0 || _mpvPanel.Height <= 0)
+                _mpvPanel.Dock = DockStyle.Fill;
+            _mpvPanel.Visible = true;
+            _mpvPanel.BringToFront();
+            _webView.DefaultBackgroundColor = Color.Transparent;
+            return _mpvPanel.Handle;
+        });
+
+        var played = await Task.Run(() => _mpv.Play(hwnd, url, hdrs, hwdec, startSec, isLive)).ConfigureAwait(false);
+        return OnUi(() =>
+        {
+            try
+            {
+                EnsureMpvOverlay();
+                SyncMpvOverlay();
+            }
+            catch { }
+            return played;
+        });
     }
 
     private void EnsureMpvOverlay()
@@ -1481,16 +1491,23 @@ public sealed class HostBridge : IDisposable
 
     private bool MpvStopOffUi()
     {
-        _mpv.Stop();
-        return OnUi(() => MpvHideAfterStop());
+        var gen = _mpv.PlayGeneration;
+        OnUi(() => MpvHideAfterStop());
+        _ = Task.Run(() =>
+        {
+            try { _mpv.Stop(gen); } catch { }
+        });
+        return true;
     }
 
     private bool MpvHideAfterStop()
     {
+        if (!_form.IsDisposed && _form.Visible) _form.Activate();
         _mpvPanel.Visible = false;
         _mpvPanel.SendToBack();
         _webView.DefaultBackgroundColor = Color.FromArgb(14, 16, 21);
         SyncMpvOverlay();
+        if (!_form.IsDisposed && _form.Visible) _form.Activate();
         return true;
     }
 
@@ -1693,6 +1710,291 @@ public sealed class HostBridge : IDisposable
         if (Uri.TryCreate(url, UriKind.Absolute, out _))
             Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
         return true;
+    }
+
+    private static string GetCurrentAppVersion()
+    {
+        var v = typeof(MainForm).Assembly.GetName().Version;
+        return v == null ? "1.0.0" : $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
+    }
+
+    private static bool IsNewerVersion(string latestStr, string currentStr)
+    {
+        static Version NormalizeVer(string s)
+        {
+            var clean = s.Trim().TrimStart('v', 'V').Split('-', '+')[0];
+            if (Version.TryParse(clean, out var parsed))
+            {
+                return new Version(parsed.Major, Math.Max(0, parsed.Minor), Math.Max(0, parsed.Build), Math.Max(0, parsed.Revision));
+            }
+            return new Version(0, 0, 0, 0);
+        }
+        return NormalizeVer(latestStr) > NormalizeVer(currentStr);
+    }
+
+    private HttpClient CreateUpdaterHttpClient(string? proxyUrl, TimeSpan timeout)
+    {
+        var handler = new HttpClientHandler
+        {
+            AutomaticDecompression = DecompressionMethods.All,
+            AllowAutoRedirect = true,
+            ServerCertificateCustomValidationCallback = (_, _, _, _) => true
+        };
+        if (!string.IsNullOrWhiteSpace(proxyUrl))
+        {
+            handler.Proxy = new WebProxy(proxyUrl);
+            handler.UseProxy = true;
+        }
+        var client = new HttpClient(handler) { Timeout = timeout };
+        client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "MeiHaoTime-Updater/1.0");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/vnd.github+json");
+        return client;
+    }
+
+    private async Task<HttpResponseMessage> SendWithProxyFallbackAsync(string url, string? explicitProxy, TimeSpan timeout, HttpCompletionOption completionOption)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitProxy))
+        {
+            using var client = CreateUpdaterHttpClient(explicitProxy, timeout);
+            return await client.GetAsync(url, completionOption).ConfigureAwait(false);
+        }
+        try
+        {
+            using var directClient = CreateUpdaterHttpClient(null, timeout);
+            return await directClient.GetAsync(url, completionOption).ConfigureAwait(false);
+        }
+        catch
+        {
+            var detected = await DetectLocalProxyAsync().ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(detected)) throw;
+            using var proxyClient = CreateUpdaterHttpClient(detected, timeout);
+            return await proxyClient.GetAsync(url, completionOption).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<object> CheckAppUpdateAsync(JsonElement payload)
+    {
+        string currentVersion = GetCurrentAppVersion();
+        string? explicitProxy = payload.ValueKind == JsonValueKind.Object &&
+                                payload.TryGetProperty("proxyUrl", out var prEl) &&
+                                prEl.ValueKind == JsonValueKind.String
+            ? prEl.GetString()
+            : null;
+
+        const string releaseApiUrl = "https://api.github.com/repos/xymei144/MeiHaoTime/releases/latest";
+        try
+        {
+            using var resp = await SendWithProxyFallbackAsync(releaseApiUrl, explicitProxy, TimeSpan.FromSeconds(15), HttpCompletionOption.ResponseContentRead).ConfigureAwait(false);
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+            {
+                return new
+                {
+                    ok = true,
+                    hasUpdate = false,
+                    noRelease = true,
+                    currentVersion,
+                    latestVersion = currentVersion,
+                    message = "暂无已发布的更新版本"
+                };
+            }
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new
+                {
+                    ok = false,
+                    hasUpdate = false,
+                    currentVersion,
+                    error = $"GitHub 返回状态 {(int)resp.StatusCode}"
+                };
+            }
+
+            var jsonText = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(jsonText);
+            var root = doc.RootElement;
+
+            var tagName = root.TryGetProperty("tag_name", out var tagEl) ? (tagEl.GetString() ?? "") : "";
+            var latestVersion = tagName.Trim().TrimStart('v', 'V');
+            if (string.IsNullOrWhiteSpace(latestVersion))
+                latestVersion = currentVersion;
+
+            var releaseName = root.TryGetProperty("name", out var nmEl) ? (nmEl.GetString() ?? tagName) : tagName;
+            var notes = root.TryGetProperty("body", out var bdEl) ? (bdEl.GetString() ?? "") : "";
+            var htmlUrl = root.TryGetProperty("html_url", out var huEl) ? (huEl.GetString() ?? "") : "";
+            var publishedAt = root.TryGetProperty("published_at", out var paEl) ? (paEl.GetString() ?? "") : "";
+
+            string downloadUrl = "";
+            string assetName = "";
+            long assetSize = 0;
+
+            if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var asset in assetsEl.EnumerateArray())
+                {
+                    var name = asset.TryGetProperty("name", out var anEl) ? (anEl.GetString() ?? "") : "";
+                    var dl = asset.TryGetProperty("browser_download_url", out var dlEl) ? (dlEl.GetString() ?? "") : "";
+                    var sz = asset.TryGetProperty("size", out var szEl) && szEl.TryGetInt64(out var sVal) ? sVal : 0;
+                    if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(dl))
+                    {
+                        downloadUrl = dl;
+                        assetName = name;
+                        assetSize = sz;
+                        break;
+                    }
+                }
+            }
+
+            bool hasUpdate = IsNewerVersion(latestVersion, currentVersion);
+            return new
+            {
+                ok = true,
+                hasUpdate,
+                noRelease = false,
+                currentVersion,
+                latestVersion,
+                releaseName,
+                notes,
+                downloadUrl,
+                assetName,
+                assetSize,
+                htmlUrl,
+                publishedAt
+            };
+        }
+        catch (Exception ex)
+        {
+            return new
+            {
+                ok = false,
+                hasUpdate = false,
+                currentVersion,
+                error = ex.Message
+            };
+        }
+    }
+
+    private async Task<object> ApplyAppUpdateAsync(JsonElement payload)
+    {
+        var downloadUrl = payload.ValueKind == JsonValueKind.Object &&
+                          payload.TryGetProperty("downloadUrl", out var dlEl) &&
+                          dlEl.ValueKind == JsonValueKind.String
+            ? (dlEl.GetString() ?? "")
+            : "";
+        var explicitProxy = payload.ValueKind == JsonValueKind.Object &&
+                            payload.TryGetProperty("proxyUrl", out var prEl) &&
+                            prEl.ValueKind == JsonValueKind.String
+            ? prEl.GetString()
+            : null;
+
+        if (!Uri.TryCreate(downloadUrl, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+            throw new ArgumentException("无效的更新包下载地址");
+
+        var updateDir = Path.Combine(_paths.DataRoot, "_update");
+        if (Directory.Exists(updateDir))
+        {
+            try { Directory.Delete(updateDir, true); } catch { }
+        }
+        Directory.CreateDirectory(updateDir);
+
+        var zipPath = Path.Combine(updateDir, "update.zip");
+        var extractDir = Path.Combine(updateDir, "extracted");
+        Directory.CreateDirectory(extractDir);
+
+        SendEvent("app.updateProgress", new { stage = "downloading", percent = 0, received = 0L, total = 0L });
+
+        using (var resp = await SendWithProxyFallbackAsync(downloadUrl, explicitProxy, TimeSpan.FromMinutes(10), HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+        {
+            if (!resp.IsSuccessStatusCode)
+                throw new InvalidOperationException($"下载更新包失败（HTTP {(int)resp.StatusCode}）");
+
+            var total = resp.Content.Headers.ContentLength ?? 0L;
+            await using var srcStream = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            await using var dstStream = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
+
+            var buffer = new byte[81920];
+            long received = 0;
+            int lastPercent = -1;
+            var lastPush = DateTime.UtcNow;
+
+            while (true)
+            {
+                int read = await srcStream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
+                if (read <= 0) break;
+                await dstStream.WriteAsync(buffer, 0, read).ConfigureAwait(false);
+                received += read;
+
+                int pct = total > 0 ? (int)Math.Clamp(received * 100L / total, 0, 99) : 0;
+                var now = DateTime.UtcNow;
+                if (pct - lastPercent >= 2 || (now - lastPush).TotalMilliseconds >= 150)
+                {
+                    lastPercent = pct;
+                    lastPush = now;
+                    SendEvent("app.updateProgress", new { stage = "downloading", percent = pct, received, total });
+                }
+            }
+        }
+
+        SendEvent("app.updateProgress", new { stage = "extracting", percent = 100 });
+        System.IO.Compression.ZipFile.ExtractToDirectory(zipPath, extractDir, true);
+
+        string sourceDir = extractDir;
+        if (!File.Exists(Path.Combine(sourceDir, "MeiHaoTime.exe")))
+        {
+            var subDirs = Directory.GetDirectories(extractDir);
+            if (subDirs.Length == 1 && File.Exists(Path.Combine(subDirs[0], "MeiHaoTime.exe")))
+            {
+                sourceDir = subDirs[0];
+            }
+        }
+
+        if (!File.Exists(Path.Combine(sourceDir, "MeiHaoTime.exe")))
+            throw new InvalidOperationException("更新包中未找到主程序 MeiHaoTime.exe");
+
+        var appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var scriptPath = Path.Combine(updateDir, "apply-update.ps1");
+        var pid = Environment.ProcessId;
+
+        var sb = new StringBuilder();
+        sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine($"$targetPid = {pid}");
+        sb.AppendLine("$waitCount = 0");
+        sb.AppendLine("while ((Get-Process -Id $targetPid -ErrorAction SilentlyContinue) -and $waitCount -lt 80) {");
+        sb.AppendLine("  Start-Sleep -Milliseconds 250");
+        sb.AppendLine("  $waitCount++");
+        sb.AppendLine("}");
+        sb.AppendLine($"$src = '{sourceDir.Replace("'", "''")}'");
+        sb.AppendLine($"$dst = '{appDir.Replace("'", "''")}'");
+        sb.AppendLine("Get-ChildItem -LiteralPath $src -Force | Where-Object { $_.Name -ne 'data' } | ForEach-Object {");
+        sb.AppendLine("  $destPath = Join-Path $dst $_.Name");
+        sb.AppendLine("  Copy-Item -LiteralPath $_.FullName -Destination $destPath -Recurse -Force");
+        sb.AppendLine("}");
+        sb.AppendLine("$exe = Join-Path $dst 'MeiHaoTime.exe'");
+        sb.AppendLine("Start-Process -FilePath $exe -WorkingDirectory $dst");
+        sb.AppendLine("Start-Sleep -Seconds 1");
+        sb.AppendLine($"Remove-Item -LiteralPath '{updateDir.Replace("'", "''")}' -Recurse -Force -ErrorAction SilentlyContinue");
+
+        await File.WriteAllTextAsync(scriptPath, sb.ToString(), new UTF8Encoding(true)).ConfigureAwait(false);
+
+        SendEvent("app.updateProgress", new { stage = "restarting", percent = 100 });
+
+        var shellExe = File.Exists(@"C:\Program Files\PowerShell\7\pwsh.exe")
+            ? @"C:\Program Files\PowerShell\7\pwsh.exe"
+            : "powershell.exe";
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = shellExe,
+            Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"",
+            UseShellExecute = true,
+            WindowStyle = ProcessWindowStyle.Hidden
+        });
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(350).ConfigureAwait(false);
+            if (!_form.IsDisposed)
+                _form.BeginInvoke(() => { try { _form.Close(); } catch { } });
+        });
+
+        return new { ok = true };
     }
 
     public void Dispose()

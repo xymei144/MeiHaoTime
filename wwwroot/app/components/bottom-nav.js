@@ -3,7 +3,8 @@ import { getAllHomeSources } from '../core/source-runtime.js';
 import { openSourceSheet, openFolderManagerModal, renderSourceIconHtml, renderFolderIconHtml } from '../views/source-sheet.js';
 import { setFavSegment } from '../views/favorites.js';
 import { invalidateDiscoverCache } from '../views/discover.js';
-import { showToast } from '../core/bridge.js';
+import { showToast, showConfirmDialog } from '../core/bridge.js';
+import { startAutoUpdate } from '../core/updater.js';
 import { escapeHtml } from './poster-card.js';
 
 let sidebarCollapsed = window.innerWidth < 900;
@@ -18,7 +19,7 @@ export function renderBottomNav() {
   if (prevScroll) savedSourcesScrollTop = prevScroll.scrollTop;
 
   const isPlayer = state.route?.name === 'player' || state.route?.name === 'audio';
-  const useSidebar = (state.settings.navLayout || 'sidebar') !== 'bottom';
+  const useSidebar = true;
 
   if (appShell) {
     appShell.classList.toggle('has-sidebar', useSidebar && !isPlayer);
@@ -143,9 +144,18 @@ export function renderBottomNav() {
       <div class="pc-sb-section-head">
         <span class="pc-sb-section-label">内容源 (${allSources.length})</span>
         <div style="display:flex;align-items:center;gap:2px;">
-          <button class="pc-sb-section-add" id="sb-quick-sort" title="快捷排序 / 异常源置底" aria-label="快捷排序">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
-          </button>
+          ${folders.length > 0 ? (() => {
+            const allCollapsed = folders.every(f => f.collapsed);
+            return `
+              <button class="pc-sb-section-add" id="sb-toggle-all-folders" title="${allCollapsed ? '展开全部分类' : '收起全部分类'}" aria-label="${allCollapsed ? '展开全部分类' : '收起全部分类'}">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  ${allCollapsed
+                    ? '<polyline points="7 9 12 4 17 9"/><polyline points="7 15 12 20 17 15"/>'
+                    : '<polyline points="7 4 12 9 17 4"/><polyline points="7 20 12 15 17 20"/>'}
+                </svg>
+              </button>
+            `;
+          })() : ''}
           <button class="pc-sb-section-add" id="sb-manage-folders" title="自定义分类收纳" aria-label="自定义分类收纳">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           </button>
@@ -165,6 +175,7 @@ export function renderBottomNav() {
         <button class="pc-sb-item ${activeNav === 'settings' ? 'is-active' : ''}" data-sb-nav="settings" title="设置">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span>设置</span>
+          ${state.updateInfo?.hasUpdate ? `<span class="pc-sb-update-pill" id="sb-update-pill" title="发现新版本 v${escapeHtml(state.updateInfo.latestVersion)}，点击自动更新">有更新</span>` : ''}
         </button>
       </div>
     </aside>
@@ -174,6 +185,12 @@ export function renderBottomNav() {
     invalidateDiscoverCache();
     await switchSpace('primary');
     showToast('已返回第一空间');
+  });
+
+  host.querySelector('#sb-update-pill')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    startAutoUpdate();
   });
 
   const newScroll = host.querySelector('.pc-sb-sources-scroll');
@@ -198,40 +215,13 @@ export function renderBottomNav() {
   });
   host.querySelector('#sb-all-sources')?.addEventListener('click', openSourceSheet);
   host.querySelector('#sb-manage-folders')?.addEventListener('click', () => openFolderManagerModal());
-  host.querySelector('#sb-quick-sort')?.addEventListener('click', (e) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const curPref = getSourceSortPref('all');
-    const applySidebarSort = async (patch) => {
-      const nextPref = { ...curPref, ...patch };
-      const nextAll = { ...(state.settings.sourceSortPrefs || {}), all: nextPref };
-      (state.settings.sourceFolders || []).forEach(f => { nextAll[`fld:${f.id}`] = { ...nextPref }; });
-      await saveSettings({ sourceSortPrefs: nextAll });
-    };
-    const modes = [
-      ['latency', '按延迟（低→高）'],
-      ['name', '按名称（A-Z）'],
-      ['imported', '按导入时间（新→旧）']
-    ];
-    const items = modes.map(([m, label]) => ({
-      label: `${curPref.mode === m ? '✓ ' : ''}${label}`,
-      onClick: async () => {
-        const nextMode = curPref.mode === m ? 'manual' : m;
-        await applySidebarSort({ mode: nextMode });
-        showToast(nextMode === 'manual' ? '侧边栏已恢复自定义顺序' : `侧边栏已按${label}排序`);
-      }
-    }));
-    items.push({
-      label: `${curPref.abnormalBottom ? '✓ ' : ''}异常源自动置底`,
-      onClick: async () => {
-        await applySidebarSort({ abnormalBottom: !curPref.abnormalBottom });
-        showToast(!curPref.abnormalBottom ? '已开启异常源置底' : '已关闭异常源置底');
-      }
-    });
-    items.push({
-      label: '打开「全部源」排序面板...',
-      onClick: () => openFolderManagerModal('__all__')
-    });
-    showSidebarCtxMenu(rect.left, rect.bottom + 4, items);
+  host.querySelector('#sb-toggle-all-folders')?.addEventListener('click', async () => {
+    const curFolders = Array.isArray(state.settings.sourceFolders) ? state.settings.sourceFolders : [];
+    if (curFolders.length === 0) return;
+    const allCollapsed = curFolders.every(f => f.collapsed);
+    const next = curFolders.map(f => ({ ...f, collapsed: !allCollapsed }));
+    await saveSettings({ sourceFolders: next });
+    showToast(allCollapsed ? '已展开全部分类' : '已收起全部分类');
   });
 
   host.querySelectorAll('[data-folder-toggle]').forEach(btn => {
@@ -255,7 +245,7 @@ export function renderBottomNav() {
         { label: '编辑名称与图标', onClick: () => openFolderManagerModal(fid) },
         { label: '管理全部分类', onClick: () => openFolderManagerModal() },
         { label: '解散分类（保留内容源）', danger: true, onClick: async () => {
-          if (!window.confirm(`确定解散分类「${folder.name}」？（内容源不会被删除）`)) return;
+          if (!await showConfirmDialog({ title: '解散分类', message: `确定解散分类「${folder.name}」？（内容源不会被删除）`, confirmText: '解散', danger: true })) return;
           const next = (state.settings.sourceFolders || []).filter(f => f.id !== fid);
           await saveSettings({ sourceFolders: next });
           showToast(`已解散分类「${folder.name}」`);

@@ -4,7 +4,9 @@ import { invalidateDiscoverCache } from './discover.js';
 import { parseXtreamUrl } from '../core/m3u.js';
 import { getDiagLogs, clearDiagLogs, exportDiagText, logDiag } from '../core/diagnostics.js';
 import { openSourceSheet, openFolderManagerModal, renderSourceIconHtml } from './source-sheet.js';
-import { callHost, showToast } from '../core/bridge.js';
+import { callHost, showToast, showPromptDialog } from '../core/bridge.js';
+import { checkForAppUpdate, startAutoUpdate } from '../core/updater.js';
+import { loadArtworkCache, clearArtworkCache, getArtworkCacheCount } from '../core/tmdb.js';
 import { escapeHtml, escapeAttr } from '../components/poster-card.js';
 import { badgeBox } from '../components/icons.js';
 
@@ -22,7 +24,7 @@ const SECTION_KEYWORDS = {
   appearance: '外观 窗口 大小 尺寸 主题 颜色 深浅 海报 密度 布局 导航 风格 毛玻璃 密码 第二空间',
   playback: '播放 引擎 mpv webview2 画面 比例 广告 跳过 片头 片尾 连播 进度 并发 弹幕 字号 密度 屏蔽 透明',
   sources: '内容源 导入 js vod 直播 体检 更新 停用 追新 播客 电台 分类 收纳',
-  data: 'tmdb 网关 代理 镜像 epg 缓存 记录 备份 恢复 下载 目录 诊断 日志 关于 版本'
+  data: '更新 升级 软件 版本 tmdb 网关 代理 镜像 epg 缓存 记录 备份 恢复 下载 目录 诊断 日志 关于'
 };
 
 export function renderSettings(root) {
@@ -55,7 +57,8 @@ export function renderSettings(root) {
         ${navItems.map(n => `
           <button class="settings-nav-item ${activeSection === n.id ? 'is-active' : ''}" data-set-nav="${n.id}">
             ${n.icon}
-            <span>${n.label}</span>
+            <span style="flex:1;text-align:left;">${n.label}</span>
+            ${n.id === 'data' && state.updateInfo?.hasUpdate ? `<span style="width:7px;height:7px;border-radius:50%;background:var(--accent-primary);flex:0 0 auto;" title="有新版本"></span>` : ''}
           </button>
         `).join('')}
 
@@ -162,6 +165,10 @@ function renderActivePane(root, preserveScroll = true) {
         if (el) el.textContent = `磁盘已用 ${cachedDiskUsageMb} MB`;
       }).catch(() => {});
     }
+    loadArtworkCache().then(() => {
+      const el = inner.querySelector('#artwork-cache-usage');
+      if (el) el.textContent = `已缓存 ${getArtworkCacheCount()} 部影片高清横屏海报与简介（长期有效）`;
+    }).catch(() => {});
   }
 
   applyPaneSearchFilter(inner);
@@ -209,13 +216,11 @@ function renderAppearanceHtml() {
       <div class="set-row">
         <div class="set-row-info">
           <div class="row-title">导航布局</div>
-          <div class="row-sub">PC 推荐左侧边栏，或切换底部浮栏</div>
+          <div class="row-sub">固定左侧边栏导航与分类收纳，支持折叠收起</div>
         </div>
         <div class="set-row-ctrl">
           <div class="seg-control">
-            ${[['sidebar', 'PC 左侧边栏'], ['bottom', '底部浮栏']].map(([v, l]) =>
-              `<button class="seg-btn ${(state.settings.navLayout || 'sidebar') === v ? 'is-active' : ''}" data-nav-layout="${v}">${l}</button>`
-            ).join('')}
+            <button class="seg-btn is-active" data-nav-layout="sidebar">左侧边栏</button>
           </div>
         </div>
       </div>
@@ -386,9 +391,9 @@ function bindAppearanceEvents(root, inner) {
   });
 
   inner.querySelector('#btn-set-space-pass')?.addEventListener('click', async () => {
-    const p1 = window.prompt('请输入新密码（留空取消）');
+    const p1 = await showPromptDialog({ title: '设置第二空间密码', message: '请输入新密码（留空取消）', placeholder: '请输入密码', inputType: 'password' });
     if (!p1) return;
-    const p2 = window.prompt('请再次输入新密码确认');
+    const p2 = await showPromptDialog({ title: '确认新密码', message: '请再次输入新密码确认', placeholder: '再次输入密码', inputType: 'password' });
     if (p1 !== p2) return showToast('两次密码不一致');
     await saveSettings({ secondSpacePass: p1 });
     showToast('已设置第二空间密码');
@@ -1233,7 +1238,7 @@ function bindSourcesEvents(root, inner) {
   inner.querySelectorAll('[data-ren-id]').forEach(b => b.addEventListener('click', async () => {
     const s = findSrc(b.dataset.renBucket, b.dataset.renId);
     if (!s) return;
-    const next = window.prompt('修改名称', s.customName || s.name);
+    const next = await showPromptDialog({ title: '修改内容源名称', defaultValue: s.customName || s.name, placeholder: '输入新名称' });
     if (next !== null && next.trim()) { s.customName = next.trim(); await saveSources(); renderActivePane(root); }
   }));
   inner.querySelectorAll('[data-upd-id]').forEach(b => b.addEventListener('click', async () => {
@@ -1276,10 +1281,37 @@ function bindSourcesEvents(root, inner) {
 // =========================================================
 function renderDataHtml() {
   const logs = getDiagLogs();
+  const upd = state.updateInfo || {};
+  const updSub = upd.checking
+    ? '正在检查 GitHub 最新版本...'
+    : upd.hasUpdate
+      ? `发现新版本 v${escapeHtml(upd.latestVersion)}${upd.releaseName && upd.releaseName !== upd.latestVersion ? ` · ${escapeHtml(upd.releaseName)}` : ''}`
+      : upd.error
+        ? `上次检查失败：${escapeHtml(upd.error)}`
+        : upd.checked
+          ? (upd.noRelease ? '当前已是最新版本（暂无远程发布）' : `当前已是最新版本 v${escapeHtml(upd.currentVersion || BUILD_INFO.version)}`)
+          : '启动时自动检测，也可随时手动检查';
   return `
     <div class="set-pane-head">
       <h1 class="set-pane-title">服务与数据</h1>
-      <span class="set-pane-sub">TMDB 代理网关、缓存清理、备份与诊断</span>
+      <span class="set-pane-sub">软件更新、TMDB 代理网关、缓存清理、备份与诊断</span>
+    </div>
+
+    <div class="set-card">
+      <div class="set-card-head">软件更新</div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title" style="display:flex;align-items:center;gap:8px;">
+            <span>莓好时光 v${escapeHtml(BUILD_INFO.version)}（便携版）</span>
+            ${upd.hasUpdate ? `<span class="inline-log-badge is-ok">新版本 v${escapeHtml(upd.latestVersion)}</span>` : ''}
+          </div>
+          <div class="row-sub">${updSub}</div>
+        </div>
+        <div class="set-row-ctrl">
+          <button class="btn-tonal-pill" id="btn-check-update" ${upd.checking ? 'disabled' : ''}>${upd.checking ? '检测中...' : '检查更新'}</button>
+          ${upd.hasUpdate ? `<button class="btn-primary-pill" id="btn-apply-update">立即自动更新</button>` : ''}
+        </div>
+      </div>
     </div>
 
     <div class="set-card">
@@ -1322,6 +1354,10 @@ function renderDataHtml() {
       <div class="set-row">
         <div class="set-row-info"><div class="row-title">图片与网页磁盘缓存</div><div class="row-sub" id="img-cache-usage">磁盘已用 ${cachedDiskUsageMb ?? 0} MB</div></div>
         <button class="btn-tonal-pill" id="clr-img-cache" style="height:32px;padding:0 14px;font-size:12px;">清理磁盘缓存</button>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info"><div class="row-title">海报与元数据缓存</div><div class="row-sub" id="artwork-cache-usage">已缓存 ${getArtworkCacheCount()} 部影片高清横屏海报与简介（长期有效）</div></div>
+        <button class="btn-tonal-pill" id="clr-artwork-cache" style="height:32px;padding:0 14px;font-size:12px;">清理海报缓存</button>
       </div>
     </div>
 
@@ -1374,6 +1410,9 @@ function renderDataHtml() {
 }
 
 function bindDataEvents(root, inner) {
+  inner.querySelector('#btn-check-update')?.addEventListener('click', () => checkForAppUpdate({ silent: false }));
+  inner.querySelector('#btn-apply-update')?.addEventListener('click', () => startAutoUpdate());
+
   inner.querySelector('#save-tmdb-btn')?.addEventListener('click', async () => {
     await saveSettings({
       tmdbApiKey: inner.querySelector('#tmdb-key').value.trim(),
@@ -1395,6 +1434,11 @@ function bindDataEvents(root, inner) {
     await callHost('cache.clear');
     cachedDiskUsageMb = 0;
     showToast('磁盘缓存已清理');
+    renderActivePane(root);
+  });
+  inner.querySelector('#clr-artwork-cache')?.addEventListener('click', async () => {
+    await clearArtworkCache();
+    showToast('海报与元数据缓存已清理');
     renderActivePane(root);
   });
 

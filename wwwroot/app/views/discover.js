@@ -1,5 +1,5 @@
 import { state, pushRoute } from '../core/state.js';
-import { loadTmdbDiscover } from '../core/tmdb.js';
+import { loadTmdbDiscover, loadArtworkCache, getCachedArtwork, enrichArtworkByTitle, saveSourceFallbackArtwork } from '../core/tmdb.js';
 import { loadZhuixinDiscover } from '../core/zhuixin.js';
 import { loadLiveSource } from '../core/m3u.js';
 import { getAllHomeSources, loadJsSourceDiscover, loadJsSourceDetail, loadVodDiscover, invokeJsLogin } from '../core/source-runtime.js';
@@ -10,7 +10,7 @@ import { attachNavScrollAutoHide } from '../components/bottom-nav.js';
 import { openSourceSheet, renderSourceIconHtml } from './source-sheet.js';
 
 const discoverCache = new Map(); // sourceId -> { ts, data }
-const STALE_MS = 5 * 60 * 1000;
+const STALE_MS = 30 * 60 * 1000;
 const EXPIRE_MS = 24 * 60 * 60 * 1000;
 let diskCacheLoaded = false;
 let prewarmStarted = false;
@@ -41,8 +41,6 @@ async function loadDiskDiscoverCache() {
     const now = Date.now();
     for (const [k, v] of Object.entries(obj || {})) {
       if (v && v.data && v.ts && now - v.ts < EXPIRE_MS) {
-        const firstPoster = v.data?.rails?.[0]?.items?.[0]?.poster || '';
-        if (firstPoster.includes('20190925_7kv0qw0c3af3x')) continue;
         discoverCache.set(k, v);
       }
     }
@@ -116,12 +114,93 @@ export function invalidateDiscoverCache(sourceId = null) {
   discoverState.heroIndex = 0;
 }
 
+let heroEnrichSeq = 0;
+
+function isLiveSource(activeSource, data) {
+  if (!activeSource) return false;
+  if (activeSource.group === '直播' || activeSource.data?.isLive) return true;
+  const folderId = state.settings.sourceFolderMap?.[activeSource.id];
+  if (folderId) {
+    if (folderId === 'live') return true;
+    const folder = (state.settings.sourceFolders || []).find(f => f.id === folderId);
+    if (folder && /直播/.test(folder.name || '')) return true;
+  }
+  const items = data?.heroItems || [];
+  if (items.length > 0 && items.every(h => h.isLive || h.mediaType === 'live')) return true;
+  return false;
+}
+
+function applyArtworkToHero(hero, art) {
+  if (!hero || !art) return false;
+  let changed = false;
+  if (art.found) {
+    if (art.backdrop && hero.backdrop !== art.backdrop) {
+      hero.backdrop = art.backdrop;
+      hero._hasTrueBackdrop = true;
+      changed = true;
+    }
+    if (art.poster && (!hero.poster || art.poster !== hero.poster)) {
+      hero.poster = art.poster;
+      changed = true;
+    }
+    if (art.logoUrl && hero.logoUrl !== art.logoUrl) {
+      hero.logoUrl = art.logoUrl;
+      changed = true;
+    }
+    if (art.rating && !hero.rating) {
+      hero.rating = art.rating;
+      changed = true;
+    }
+    if (art.genres?.length && !hero.genres?.length) {
+      hero.genres = art.genres;
+      changed = true;
+    }
+    if (art.year && !hero.year) {
+      hero.year = art.year;
+      changed = true;
+    }
+    if (art.overview && (!hero.overview || hero.overview === hero.subtitle)) {
+      hero.overview = art.overview;
+      changed = true;
+    }
+    hero._artEnriched = true;
+  } else if (art.fallback) {
+    const fb = art.fallback;
+    if (fb.overview && (!hero.overview || hero.overview === hero.subtitle)) {
+      hero.overview = fb.overview;
+      changed = true;
+    }
+    if (fb.rating && !hero.rating) {
+      hero.rating = fb.rating;
+      changed = true;
+    }
+    if (fb.year && !hero.year) {
+      hero.year = fb.year;
+      changed = true;
+    }
+    if (fb.genres?.length && !hero.genres?.length) {
+      hero.genres = fb.genres;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function applyCachedArtworkToHeroList(activeSource, data) {
+  if (!data?.heroItems?.length || activeSource?.id === 'tmdb' || isLiveSource(activeSource, data)) return;
+  for (const h of data.heroItems) {
+    const cached = getCachedArtwork(h.title, h.year || '');
+    if (cached) applyArtworkToHero(h, cached);
+  }
+}
+
 export async function renderDiscover(root, forceRefresh = false) {
   const activeSource = getAllHomeSources().find(s => s.id === state.settings.homeSourceId) || getAllHomeSources()[0];
-  await loadDiskDiscoverCache();
+  await Promise.all([loadDiskDiscoverCache(), loadArtworkCache()]);
 
   const cached = !forceRefresh ? discoverCache.get(activeSource.id) : null;
   if (cached && cached.data && (Date.now() - cached.ts < EXPIRE_MS)) {
+    applyCachedArtworkToHeroList(activeSource, cached.data);
     discoverState.sourceId = activeSource.id;
     discoverState.data = cached.data;
     discoverState.heroIndex = 0;
@@ -142,9 +221,11 @@ export async function renderDiscover(root, forceRefresh = false) {
         }
       }).then(fresh => {
         if (fresh) {
+          const prevSig = `${discoverState.data?.rails?.length || 0}:${discoverState.data?.rails?.[0]?.items?.[0]?.title || ''}`;
+          const nextSig = `${fresh.rails?.length || 0}:${fresh.rails?.[0]?.items?.[0]?.title || ''}`;
           discoverCache.set(activeSource.id, { ts: Date.now(), data: fresh });
           saveDiskDiscoverCache();
-          if (state.tab === 'discover' && !state.route && discoverState.sourceId === activeSource.id) {
+          if (prevSig !== nextSig && state.tab === 'discover' && !state.route && discoverState.sourceId === activeSource.id) {
             discoverState.data = fresh;
             drawDiscover(root, activeSource);
           }
@@ -174,6 +255,7 @@ export async function renderDiscover(root, forceRefresh = false) {
       });
       discoverState.data = fresh;
       if (fresh) {
+        applyCachedArtworkToHeroList(activeSource, fresh);
         discoverCache.set(activeSource.id, { ts: Date.now(), data: fresh });
         saveDiskDiscoverCache();
       }
@@ -218,59 +300,127 @@ function renderHeroInner(data, heroIndex) {
   const hero = heroItems[heroIndex] || heroItems[0] || null;
   if (!hero) return '';
 
-  if (data?.heroType === 'backdrop') {
-    return `
-      <section class="hero-immersive-stage" id="hero-open-btn">
-        ${hero.backdrop ? `<div class="hero-ambient-bleed" style="background-image:url('${escapeAttr(hero.backdrop)}')"></div>` : ''}
-        <div class="hero-backdrop-wrap">
-          ${hero.backdrop ? `<img class="hero-backdrop-img" src="${escapeAttr(hero.backdrop)}" data-orig-src="${escapeAttr(hero.backdrop)}" referrerpolicy="no-referrer" alt="" draggable="false" onerror="window.__wbImgError && window.__wbImgError(this)" />` : ''}
-          <div class="hero-backdrop-fade"></div>
-          <div class="hero-content">
-            ${hero.logoUrl
-              ? `<img class="hero-logo-img" src="${escapeAttr(hero.logoUrl)}" alt="${escapeAttr(hero.title)}" draggable="false" />`
-              : `<div class="hero-title-text">${escapeHtml(hero.title)}</div>`}
+  const bgImg = hero.backdrop || hero.poster || '';
+  const posterImg = hero.poster || hero.backdrop || '';
+  const isPosterFallback = !hero._hasTrueBackdrop && (!hero.backdrop || hero.backdrop === hero.poster || data?.heroType !== 'backdrop');
+
+  const subStr = String(hero.subtitle || '').trim();
+  const yearStr = String(hero.year || '').trim();
+  const genreStr = Array.isArray(hero.genres) ? hero.genres.join(' / ').trim() : '';
+  const metaParts = [
+    yearStr && !subStr.includes(yearStr) ? yearStr : '',
+    genreStr && !subStr.includes(genreStr) ? genreStr : '',
+    subStr
+  ].map(x => String(x || '').trim()).filter(Boolean);
+  const metaText = [...new Set(metaParts)].join(' · ');
+  const rawOverview = String(hero.overview || '').trim();
+  const overviewText = (rawOverview && rawOverview !== metaText && rawOverview !== subStr) ? rawOverview : '';
+
+  const titleStr = String(hero.title || '').trim();
+  const titleLen = titleStr.length;
+  const titleSizeClass = titleLen > 18 ? 'is-long' : (titleLen > 10 ? 'is-medium' : '');
+
+  return `
+    <section class="hero-immersive-stage" id="hero-open-btn">
+      ${bgImg ? `<div class="hero-ambient-bleed" style="background-image:url('${escapeAttr(bgImg)}')"></div>` : ''}
+      <div class="hero-backdrop-wrap ${isPosterFallback ? 'is-fallback-mode' : ''}">
+        ${bgImg ? `<img class="hero-backdrop-img ${isPosterFallback ? 'is-poster-fallback' : ''}" src="${escapeAttr(bgImg)}" data-orig-src="${escapeAttr(bgImg)}" referrerpolicy="no-referrer" alt="" draggable="false" onload="if(this.naturalWidth&&this.naturalHeight&&this.naturalWidth<this.naturalHeight*1.15){this.classList.add('is-poster-fallback');const w=this.parentElement;w?.classList.add('is-fallback-mode');w?.querySelector('.hero-content')?.classList.add('has-poster-inset');const p=w?.querySelector('.hero-poster-feathered');if(p)p.style.display='';}" onerror="window.__mhtImgError && window.__mhtImgError(this)" />` : ''}
+        <div class="hero-backdrop-fade"></div>
+        ${posterImg ? `<img class="hero-poster-feathered" style="${isPosterFallback ? '' : 'display:none;'}" src="${escapeAttr(posterImg)}" data-orig-src="${escapeAttr(posterImg)}" referrerpolicy="no-referrer" alt="" draggable="false" onerror="if(window.__mhtImgError&&this.dataset.proxied!=='1'){window.__mhtImgError(this);return;}this.style.display='none'" />` : ''}
+        <div class="hero-content ${isPosterFallback ? 'has-poster-inset' : ''}">
+          ${hero.logoUrl
+            ? `<img class="hero-logo-img" src="${escapeAttr(hero.logoUrl)}" alt="${escapeAttr(hero.title)}" draggable="false" />`
+            : `<div class="hero-title-text ${titleSizeClass}">${escapeHtml(hero.title)}</div>`}
+          ${(hero.rating || metaText) ? `
             <div class="hero-meta-row">
               ${hero.rating ? `<span class="rating-pill">★ ${escapeHtml(hero.rating)}</span>` : ''}
-              <span>${escapeHtml([hero.year, hero.genres?.join(' / ')].filter(Boolean).join(' · '))}</span>
-            </div>
-            ${hero.overview ? `<div class="hero-overview">${escapeHtml(hero.overview)}</div>` : ''}
-          </div>
-          ${heroItems.length > 1 ? `
-            <div class="hero-dots" id="hero-dots">
-              ${heroItems.map((_, i) => `<span class="hero-dot ${i === heroIndex ? 'is-active' : ''}" data-dot="${i}"></span>`).join('')}
+              ${metaText ? `<span>${escapeHtml(metaText)}</span>` : ''}
             </div>
           ` : ''}
+          ${overviewText ? `<div class="hero-overview">${escapeHtml(overviewText)}</div>` : ''}
         </div>
-      </section>
-    `;
-  }
-
-  if (data?.heroType === 'fanned') {
-    const prev = heroItems[(heroIndex - 1 + heroItems.length) % heroItems.length];
-    const next = heroItems[(heroIndex + 1) % heroItems.length];
-    return `
-      <section class="hero-fanned-wrap">
-        <div class="hero-fanned-bg" style="background-image:url('${escapeAttr(hero.poster)}')"></div>
-        <div class="hero-fanned-fade"></div>
-        <div class="hero-fanned-stage" id="hero-open-btn">
-          ${prev && heroItems.length > 1 ? `<div class="fanned-card is-prev"><img src="${escapeAttr(prev.poster)}" data-orig-src="${escapeAttr(prev.poster)}" referrerpolicy="no-referrer" alt="" draggable="false" onerror="window.__wbImgError && window.__wbImgError(this)" /></div>` : ''}
-          <div class="fanned-card is-center">
-            <img src="${escapeAttr(hero.poster)}" data-orig-src="${escapeAttr(hero.poster)}" referrerpolicy="no-referrer" alt="" draggable="false" onerror="window.__wbImgError && window.__wbImgError(this)" />
-            ${hero.rating ? `<span class="poster-rating">★ ${escapeHtml(hero.rating)}</span>` : ''}
-          </div>
-          ${next && heroItems.length > 2 ? `<div class="fanned-card is-next"><img src="${escapeAttr(next.poster)}" data-orig-src="${escapeAttr(next.poster)}" referrerpolicy="no-referrer" alt="" draggable="false" onerror="window.__wbImgError && window.__wbImgError(this)" /></div>` : ''}
-        </div>
-        <div class="hero-content" style="margin-top:12px;">
-          <div style="font-size:18px;font-weight:700;">${escapeHtml(hero.title)}</div>
+        ${heroItems.length > 1 ? `
           <div class="hero-dots" id="hero-dots">
             ${heroItems.map((_, i) => `<span class="hero-dot ${i === heroIndex ? 'is-active' : ''}" data-dot="${i}"></span>`).join('')}
           </div>
-        </div>
-      </section>
-    `;
-  }
+        ` : ''}
+      </div>
+    </section>
+  `;
+}
 
-  return '';
+async function probeCurrentHeroDetailFallback(activeSource, hero, onUpdated) {
+  if (!hero || hero._detailProbed || hero._hasTrueBackdrop) return;
+  if (hero.overview && hero.overview !== hero.subtitle && hero.rating) return;
+  if (!activeSource?.data || !hero.link) return;
+  hero._detailProbed = true;
+  try {
+    const res = await Promise.race([
+      loadJsSourceDetail(activeSource.data, hero),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000))
+    ]);
+    if (!res) return;
+    let changed = false;
+    const overview = String(res.overview || '').trim();
+    if (overview && overview !== '暂无简介' && (!hero.overview || hero.overview === hero.subtitle)) {
+      hero.overview = overview;
+      changed = true;
+    }
+    if (res.rating && !hero.rating) {
+      hero.rating = String(res.rating);
+      changed = true;
+    }
+    if (res.year && !hero.year) {
+      hero.year = String(res.year);
+      changed = true;
+    }
+    if (res.genres?.length && !hero.genres?.length) {
+      hero.genres = res.genres;
+      changed = true;
+    }
+    if (changed) {
+      saveSourceFallbackArtwork(hero.title, hero.year || '', {
+        overview: hero.overview || '',
+        rating: hero.rating || '',
+        year: hero.year || '',
+        genres: hero.genres || []
+      });
+      saveDiskDiscoverCache();
+      onUpdated?.();
+    }
+  } catch { }
+}
+
+function startHeroBackgroundEnrich(root, activeSource, data, suppressHero, refreshHeroUi) {
+  const seq = ++heroEnrichSeq;
+  if (suppressHero || !data?.heroItems?.length) return;
+  if (activeSource.id === 'tmdb' || activeSource.id === 'builtin_radio' || activeSource.id === 'builtin_podcasts') return;
+
+  const targets = data.heroItems.slice(0, 8);
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(3, targets.length) }, async () => {
+    while (idx < targets.length) {
+      if (seq !== heroEnrichSeq || state.tab !== 'discover' || state.route || discoverState.sourceId !== activeSource.id) return;
+      const item = targets[idx++];
+      if (item._artEnriched) continue;
+      try {
+        const art = await enrichArtworkByTitle(item.title, item.year || '');
+        if (seq !== heroEnrichSeq || state.tab !== 'discover' || state.route || discoverState.sourceId !== activeSource.id) return;
+        const changed = applyArtworkToHero(item, art);
+        if (changed) {
+          saveDiskDiscoverCache();
+          const curItem = data.heroItems[discoverState.heroIndex] || data.heroItems[0];
+          if (curItem === item) refreshHeroUi();
+        } else {
+          const curItem = data.heroItems[discoverState.heroIndex] || data.heroItems[0];
+          if (curItem === item && !art?.found) {
+            probeCurrentHeroDetailFallback(activeSource, item, refreshHeroUi);
+          }
+        }
+      } catch { }
+    }
+  });
+  Promise.all(workers);
 }
 
 function drawDiscover(root, activeSource) {
@@ -280,7 +430,8 @@ function drawDiscover(root, activeSource) {
   }
 
   const data = discoverState.data;
-  const heroItems = data?.heroItems || [];
+  const suppressHero = isLiveSource(activeSource, data);
+  const heroItems = suppressHero ? [] : (data?.heroItems || []);
 
   const chipsHtml = (data?.categories || []).length > 0 ? `
     <div class="chips-scroller">
@@ -313,7 +464,7 @@ function drawDiscover(root, activeSource) {
     </div>
   ` : '';
 
-  const hasHero = heroItems.length > 0 && (data?.heroType === 'backdrop' || data?.heroType === 'fanned');
+  const hasHero = heroItems.length > 0;
   document.getElementById('app')?.classList.toggle('is-win-over-hero', hasHero);
   root.innerHTML = `
     <div class="discover-topbar ${hasHero ? 'is-over-hero' : ''}" id="discover-topbar">
@@ -334,7 +485,7 @@ function drawDiscover(root, activeSource) {
       </div>
     </div>
 
-    <div id="hero-host">${renderHeroInner(data, discoverState.heroIndex)}</div>
+    <div id="hero-host">${suppressHero ? '' : renderHeroInner(data, discoverState.heroIndex)}</div>
     ${loginBannerHtml}
     ${chipsHtml}
     ${discoverState.loading ? `<div class="empty-state"><div class="empty-title">正在加载 ${escapeHtml(activeSource.name)}...</div></div>` : ''}
@@ -383,6 +534,21 @@ function drawDiscover(root, activeSource) {
     if (host) {
       host.innerHTML = renderHeroInner(data, discoverState.heroIndex);
       bindHeroEvents();
+    }
+    const cur = heroItems[discoverState.heroIndex];
+    if (cur && !cur._hasTrueBackdrop && activeSource.id !== 'tmdb') {
+      const cached = getCachedArtwork(cur.title, cur.year || '');
+      if (cached && !cached.found) {
+        probeCurrentHeroDetailFallback(activeSource, cur, () => {
+          if (state.tab === 'discover' && !state.route && discoverState.sourceId === activeSource.id) {
+            const h = root.querySelector('#hero-host');
+            if (h) {
+              h.innerHTML = renderHeroInner(data, discoverState.heroIndex);
+              bindHeroEvents();
+            }
+          }
+        });
+      }
     }
     if (resetTimer) startHeroTimer();
   };
@@ -447,6 +613,14 @@ function drawDiscover(root, activeSource) {
   };
   bindHeroEvents();
   startHeroTimer();
+  startHeroBackgroundEnrich(root, activeSource, data, suppressHero, () => {
+    if (state.tab !== 'discover' || state.route || discoverState.sourceId !== activeSource.id) return;
+    const host = root.querySelector('#hero-host');
+    if (host && !suppressHero) {
+      host.innerHTML = renderHeroInner(data, discoverState.heroIndex);
+      bindHeroEvents();
+    }
+  });
 
   root.querySelector('#btn-source-switcher')?.addEventListener('click', openSourceSheet);
   root.querySelector('#btn-refresh-discover')?.addEventListener('click', () => {
@@ -510,17 +684,19 @@ async function openItem(item, activeSource, allCards = []) {
     return;
   }
   if ((item.isLive || activeSource?.group === '直播') && activeSource?.data && item.link) {
-    try {
-      showToast(`正在连接 ${item.title}...`);
-      const d = await loadJsSourceDetail(activeSource.data, item);
-      if (d?.lines?.length > 0 && d.lines[0].episodes?.length > 0) {
-        pushRoute({
-          name: 'player',
-          params: { item: { ...item, ...d, isLive: true }, lines: d.lines, lineIndex: 0, episodes: d.lines[0].episodes, episodeIndex: 0 }
-        });
-        return;
+    pushRoute({
+      name: 'player',
+      params: {
+        item: { ...item, isLive: true },
+        lazyLiveDetail: true,
+        sourceData: activeSource.data,
+        lines: [],
+        lineIndex: 0,
+        episodes: [],
+        episodeIndex: 0
       }
-    } catch { }
+    });
+    return;
   }
   pushRoute({ name: 'detail', params: { item } });
 }

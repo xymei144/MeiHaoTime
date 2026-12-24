@@ -15,6 +15,19 @@ public sealed class MainForm : Form
     private readonly WebView2 _webView;
     private readonly HostBridge _bridge;
     private bool _lastMaximized;
+    private FormWindowState _preFsWindowState = FormWindowState.Normal;
+    private Rectangle _preFsBounds;
+    private int _preFsStyle;
+
+    public bool IsFullscreen { get; private set; }
+
+    private const int GWL_STYLE = -16;
+    private const int WS_CAPTION = 0x00C00000;
+    private const int WS_THICKFRAME = 0x00040000;
+    private static readonly IntPtr HWND_TOP = IntPtr.Zero;
+    private const uint SWP_FRAMECHANGED = 0x0020;
+    private const uint SWP_NOOWNERZORDER = 0x0200;
+    private const uint SWP_SHOWWINDOW = 0x0040;
 
     private const int WM_GETMINMAXINFO = 0x0024;
     private const int WM_NCCALCSIZE = 0x0083;
@@ -31,6 +44,7 @@ public sealed class MainForm : Form
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWA_BORDER_COLOR = 34;
+    private const int DWMWCP_DONOTROUND = 1;
     private const int DWMWCP_ROUND = 2;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -63,6 +77,15 @@ public sealed class MainForm : Form
 
     [DllImport("user32.dll")]
     private static extern bool IsZoomed(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
     private string WindowStateFile => Path.Combine(_paths.DataRoot, "window.json");
 
@@ -238,11 +261,72 @@ public sealed class MainForm : Form
         };
     }
 
+    public bool ToggleFullscreen() => SetFullscreen(!IsFullscreen);
+
+    public bool SetFullscreen(bool enable)
+    {
+        if (enable == IsFullscreen) return IsFullscreen;
+
+        if (enable)
+        {
+            _preFsWindowState = WindowState;
+            _preFsBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            _preFsStyle = GetWindowLong(Handle, GWL_STYLE);
+
+            IsFullscreen = true;
+            if (WindowState == FormWindowState.Maximized)
+                WindowState = FormWindowState.Normal;
+
+            try
+            {
+                int corner = DWMWCP_DONOTROUND;
+                DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+            }
+            catch { }
+
+            if (_preFsStyle != 0)
+                SetWindowLong(Handle, GWL_STYLE, _preFsStyle & ~(WS_CAPTION | WS_THICKFRAME));
+
+            var sb = Screen.FromHandle(Handle).Bounds;
+            SetWindowPos(Handle, HWND_TOP, sb.Left, sb.Top, sb.Width, sb.Height, SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+            _bridge?.SendEvent("window.stateChanged", new { maximized = false, fullscreen = true });
+        }
+        else
+        {
+            IsFullscreen = false;
+            if (_preFsStyle != 0)
+                SetWindowLong(Handle, GWL_STYLE, _preFsStyle);
+
+            try
+            {
+                int corner = DWMWCP_ROUND;
+                DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+            }
+            catch { }
+
+            if (_preFsWindowState == FormWindowState.Maximized)
+            {
+                SetWindowPos(Handle, HWND_TOP, _preFsBounds.Left, _preFsBounds.Top, _preFsBounds.Width, _preFsBounds.Height, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+                WindowState = FormWindowState.Maximized;
+            }
+            else
+            {
+                SetWindowPos(Handle, HWND_TOP, _preFsBounds.Left, _preFsBounds.Top, _preFsBounds.Width, _preFsBounds.Height, SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+            }
+
+            _bridge?.SendEvent("window.stateChanged", new { maximized = WindowState == FormWindowState.Maximized, fullscreen = false });
+        }
+
+        return IsFullscreen;
+    }
+
     private void SaveWindowBounds()
     {
         try
         {
-            var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            var b = IsFullscreen
+                ? _preFsBounds
+                : (WindowState == FormWindowState.Normal ? Bounds : RestoreBounds);
             string mode = "auto";
             int customW = b.Width;
             int customH = b.Height;
@@ -310,6 +394,11 @@ public sealed class MainForm : Form
     {
         if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
         {
+            if (IsFullscreen)
+            {
+                m.Result = IntPtr.Zero;
+                return;
+            }
             if (IsZoomed(Handle))
             {
                 var p = Marshal.PtrToStructure<NCCALCSIZE_PARAMS>(m.LParam);
@@ -331,17 +420,27 @@ public sealed class MainForm : Form
             var screen = Screen.FromHandle(Handle);
             var wa = screen.WorkingArea;
             var ma = screen.Bounds;
-            mmi.ptMaxPosition.X = Math.Abs(wa.Left - ma.Left);
-            mmi.ptMaxPosition.Y = Math.Abs(wa.Top - ma.Top);
-            mmi.ptMaxSize.X = wa.Width;
-            mmi.ptMaxSize.Y = wa.Height;
+            if (IsFullscreen)
+            {
+                mmi.ptMaxPosition.X = 0;
+                mmi.ptMaxPosition.Y = 0;
+                mmi.ptMaxSize.X = ma.Width;
+                mmi.ptMaxSize.Y = ma.Height;
+            }
+            else
+            {
+                mmi.ptMaxPosition.X = Math.Abs(wa.Left - ma.Left);
+                mmi.ptMaxPosition.Y = Math.Abs(wa.Top - ma.Top);
+                mmi.ptMaxSize.X = wa.Width;
+                mmi.ptMaxSize.Y = wa.Height;
+            }
             mmi.ptMinTrackSize.X = MinimumSize.Width;
             mmi.ptMinTrackSize.Y = MinimumSize.Height;
             Marshal.StructureToPtr(mmi, m.LParam, true);
             m.Result = IntPtr.Zero;
             return;
         }
-        if (m.Msg == WM_NCHITTEST && WindowState == FormWindowState.Normal)
+        if (m.Msg == WM_NCHITTEST && !IsFullscreen && WindowState == FormWindowState.Normal)
         {
             const int grip = 8;
             int sx = (short)(m.LParam.ToInt64() & 0xFFFF);

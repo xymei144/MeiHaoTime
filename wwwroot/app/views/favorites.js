@@ -1,5 +1,5 @@
 import { state, pushRoute, toggleFavorite } from '../core/state.js';
-import { callHost, showToast } from '../core/bridge.js';
+import { callHost, showToast, showConfirmDialog } from '../core/bridge.js';
 import { renderPosterCard, escapeHtml, escapeAttr } from '../components/poster-card.js';
 import { attachNavScrollAutoHide } from '../components/bottom-nav.js';
 
@@ -356,19 +356,19 @@ export async function renderFavorites(root) {
       } else if (act === 'sort') {
         favSort = favSort === 'recent' ? 'title' : 'recent';
       } else if (act === 'clear-fav') {
-        if (state.favorites.length > 0 && window.confirm('确定清空全部收藏？此操作不可恢复。')) {
+        if (state.favorites.length > 0 && await showConfirmDialog({ title: '清空全部收藏', message: '确定清空全部收藏？此操作不可恢复。', confirmText: '清空', danger: true })) {
           state.favorites = [];
           await callHost('storage.set', { key: 'favorites', value: '[]' });
           showToast('收藏已清空');
         }
       } else if (act === 'clear-hist-media') {
-        if (window.confirm('确定清空所有直播与音频历史记录？')) {
+        if (await showConfirmDialog({ title: '清空直播与音频记录', message: '确定清空所有直播与音频历史记录？', confirmText: '清空', danger: true })) {
           state.history = state.history.filter(x => !x.isLive && !x.isAudio && x.mediaType !== 'live');
           await callHost('storage.set', { key: 'history', value: JSON.stringify(state.history) });
           showToast('已清空直播与音频记录');
         }
       } else if (act === 'clear-hist') {
-        if (state.history.length > 0 && window.confirm('确定清空全部历史记录？此操作不可恢复。')) {
+        if (state.history.length > 0 && await showConfirmDialog({ title: '清空全部历史记录', message: '确定清空全部历史记录？此操作不可恢复。', confirmText: '清空', danger: true })) {
           state.history = [];
           await callHost('storage.set', { key: 'history', value: '[]' });
           showToast('历史记录已清空');
@@ -383,7 +383,7 @@ export async function renderFavorites(root) {
       } else if (act === 'dl-open') {
         await callHost('downloads.openFolder');
       } else if (act === 'dl-clear') {
-        if (window.confirm('确定清空所有已完成的下载记录？')) {
+        if (await showConfirmDialog({ title: '清空下载记录', message: '确定清空所有已完成的下载记录？', confirmText: '清空', danger: true })) {
           await callHost('downloads.clearCompleted');
           showToast('已清空已完成下载');
         }
@@ -404,7 +404,7 @@ export async function renderFavorites(root) {
   });
   root.querySelector('#batch-delete')?.addEventListener('click', async () => {
     if (selectedKeys.size === 0) return showToast('请先选择要删除的条目');
-    if (!window.confirm(`确定删除选中的 ${selectedKeys.size} 项？`)) return;
+    if (!await showConfirmDialog({ title: '批量删除', message: `确定删除选中的 ${selectedKeys.size} 项？`, confirmText: '删除', danger: true })) return;
     if (seg === 'favorites') {
       state.favorites = state.favorites.filter(x => !selectedKeys.has(itemKey(x)));
       await callHost('storage.set', { key: 'favorites', value: JSON.stringify(state.favorites) });

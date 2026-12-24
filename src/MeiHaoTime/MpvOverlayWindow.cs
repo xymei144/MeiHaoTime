@@ -226,7 +226,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         };
         _switchSrcBtn = MakePillBtn("换源");
         _switchSrcBtn.Margin = new Wpf.Thickness(0, 0, 8, 0);
-        _switchSrcBtn.Click += (_, _) => ToggleSwitchPopup();
+        _switchSrcBtn.Click += (_, _) => _onAction("openSwitchDrawer", null);
         _moreBtn = MakePillBtn("更多");
         _moreBtn.Click += (_, _) => ToggleMorePopup();
 
@@ -819,7 +819,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             {
                 var pos = Math.Clamp(e.GetPosition(_seekTrackGrid).X, 0, w);
                 _timePosSec = (pos / w) * _durationSec;
-                _seekLockUntilUtc = DateTime.UtcNow.AddMilliseconds(750);
+                _seekLockUntilUtc = DateTime.UtcNow.AddMilliseconds(1500);
                 _curTimeText.Text = FmtTime(_timePosSec);
                 RefreshProgressBars();
                 _onAction("seek", _timePosSec);
@@ -995,8 +995,14 @@ public sealed class MpvOverlayWindow : Wpf.Window
         {
             foreach (var r in new[] { "0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x" })
             {
+                string lbl = r;
                 double val = double.Parse(r.TrimEnd('x'), System.Globalization.CultureInfo.InvariantCulture);
-                items.Add((r, string.Equals(_defaultSpeedLabel, r, StringComparison.OrdinalIgnoreCase), () => _onAction("selectSpeed", val)));
+                items.Add((r, string.Equals(_defaultSpeedLabel, r, StringComparison.OrdinalIgnoreCase), () =>
+                {
+                    _defaultSpeedLabel = lbl;
+                    _speedBtn.Content = lbl;
+                    _onAction("selectSpeed", val);
+                }));
             }
         }
         else if (tag == "aspect")
@@ -1004,7 +1010,13 @@ public sealed class MpvOverlayWindow : Wpf.Window
             foreach (var (id, name) in new[] { ("fit", "适应"), ("crop", "裁切（铺满去黑边）"), ("stretch", "拉伸"), ("pan", "全景") })
             {
                 string m = id;
-                items.Add((name, _aspectMode == m, () => _onAction("selectAspect", m)));
+                string shortName = id == "crop" ? "裁切" : name;
+                items.Add((name, _aspectMode == m, () =>
+                {
+                    _aspectMode = m;
+                    _aspectBtn.Content = shortName;
+                    _onAction("selectAspect", m);
+                }));
             }
         }
         else if (tag == "engine")
@@ -1012,7 +1024,13 @@ public sealed class MpvOverlayWindow : Wpf.Window
             foreach (var (id, name) in new[] { ("web", "WebView2"), ("mpv", "MPV 软解"), ("mpv_hw", "MPV 硬解") })
             {
                 string eng = id;
-                items.Add((name, _engineId == eng, () => _onAction("selectEngine", eng)));
+                string lbl = name;
+                items.Add((name, _engineId == eng, () =>
+                {
+                    _engineId = eng;
+                    _engineBtn.Content = lbl;
+                    _onAction("selectEngine", eng);
+                }));
             }
         }
 
@@ -1553,7 +1571,11 @@ public sealed class MpvOverlayWindow : Wpf.Window
         }
         if (p.TryGetProperty("timePos", out var tp) && !_isDraggingSeek && DateTime.UtcNow >= _seekLockUntilUtc)
             _timePosSec = tp.GetDouble();
-        if (p.TryGetProperty("duration", out var du)) _durationSec = du.GetDouble();
+        if (p.TryGetProperty("duration", out var du))
+        {
+            var nextDur = du.GetDouble();
+            if (nextDur > 0 || _isLive) _durationSec = nextDur;
+        }
         if (p.TryGetProperty("bufferedEnd", out var be)) _bufferedEndSec = be.GetDouble();
         if (p.TryGetProperty("volume", out var vl))
         {

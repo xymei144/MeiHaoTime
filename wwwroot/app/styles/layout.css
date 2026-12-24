@@ -398,6 +398,29 @@
   flex-direction: column;
   gap: 3px;
 }
+.pc-sb-update-pill {
+  margin-left: auto;
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--accent-primary);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 20px;
+  display: inline-flex;
+  align-items: center;
+  box-shadow: 0 2px 8px var(--accent-shadow);
+  transition: transform 140ms ease, filter 140ms ease;
+}
+.pc-sb-update-pill:hover {
+  transform: scale(1.05);
+  filter: brightness(1.08);
+}
+.pc-sidebar.is-collapsed .pc-sb-update-pill {
+  display: none;
+}
 
 /* Frameless window controls */
 .win-controls {
@@ -445,6 +468,13 @@
 }
 .win-btn[data-win="max"].is-maximized .win-icon-restore {
   display: block;
+}
+.app-shell.is-player-route:not(.has-player-drawer) .win-btn {
+  color: rgba(255, 255, 255, 0.88);
+}
+.app-shell.is-player-route:not(.has-player-drawer) .win-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
 }
 .win-btn:hover {
   background: var(--win-btn-hover);

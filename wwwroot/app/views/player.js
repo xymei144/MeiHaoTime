@@ -1,6 +1,6 @@
 import { state, notify, pushHistory, saveSettings, popRoute, normalizeMediaTitle } from '../core/state.js';
 import { callHost, onHostEvent, showToast } from '../core/bridge.js';
-import { findSourceById, resolveJsSourcePlay, loadJsSourceProgrammes, buildMediaProxyUrl, registerMemoryHls, invokeMediaPlaylist, invokeJsSource, createSourceHlsLoader, searchJsSource, parseVodResponse } from '../core/source-runtime.js';
+import { findSourceById, resolveJsSourcePlay, loadJsSourceDetail, loadJsSourceProgrammes, buildMediaProxyUrl, registerMemoryHls, updateMemoryHls, invokeMediaPlaylist, invokeJsSource, createSourceHlsLoader, searchJsSource, parseVodResponse } from '../core/source-runtime.js';
 import { groupProgrammesByDate, getReminders, toggleReminder, loadXmltvProgrammes, testLineLatency } from '../core/m3u.js';
 import { searchDandanEpisodes, fetchDandanComments, getSavedDanmakuMatch, saveDanmakuMatch } from '../core/danmaku.js';
 import { scoreMatchCandidate } from '../core/matcher.js';
@@ -17,14 +17,33 @@ const SVG_VOL = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" str
 const SVG_PIP = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><rect x="12" y="10" width="7" height="5" rx="1" fill="currentColor" stroke="none"/></svg>`;
 const SVG_FULL = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
 
+let activePlayerCleanup = null;
+let activePlayerParams = null;
+
+export function disposeActivePlayer() {
+  if (activePlayerCleanup) {
+    const fn = activePlayerCleanup;
+    activePlayerCleanup = null;
+    activePlayerParams = null;
+    try { fn(); } catch { }
+  }
+}
+
 export function renderPlayer(root, params) {
+  if (activePlayerParams === params && root.querySelector('#player-shell')) {
+    return;
+  }
+  disposeActivePlayer();
+  activePlayerParams = params;
+
   const item = params.item;
-  const lines = params.lines || [{ name: '默认线路', episodes: params.episodes || [] }];
+  let lines = params.lines || [{ name: '默认线路', episodes: params.episodes || [] }];
   let lineIndex = params.lineIndex || 0;
   let episodes = lines[lineIndex]?.episodes || params.episodes || [];
   let epIndex = params.episodeIndex || 0;
   let drawerOpen = episodes.length > 1 || !!item.isLive;
   let drawerTab = item.isLive ? 'epg' : 'episodes';
+  let stageResizeObs = null;
   let playbackRate = Number(state.settings.defaultSpeed || 1.0);
   let aspectMode = state.settings.aspectMode || 'fit'; // fit | crop | stretch | pan
   let danmakuOn = !!state.settings.danmakuEnabled;
@@ -41,6 +60,7 @@ export function renderPlayer(root, params) {
   let seekDeltaTarget = null;
   let seekLockUntil = 0;
   let mpvPollTimer = null;
+  let liveManifestTimer = null;
   let danmakuList = [];
   let danmakuCursor = 0;
   let epgGroups = [];
@@ -68,6 +88,12 @@ export function renderPlayer(root, params) {
   let crossSourceLoadedKey = '';
   let crossSourceStatus = '';
   let crossSourceSearching = false;
+  let switchingSourceIdx = -1;
+  let lastValidPlaySec = Number(params.resumePositionSec || 0) > 3 ? Math.floor(Number(params.resumePositionSec)) : 0;
+  let lineStatusMap = new Map();
+  let switchingLineIdx = -1;
+  let rollbackWatchdogTimer = null;
+  let lastGoodSnapshot = null;
   const pushSwitchSourcesToOverlay = (status, list) => {
     crossSourceStatus = status;
     callHost('mpv.updateSwitchSources', {
@@ -121,17 +147,33 @@ export function renderPlayer(root, params) {
     return v && isFinite(v.duration) ? v.duration : 0;
   };
 
+  const getEffectivePlaySec = () => {
+    if (item.isLive) return 0;
+    const cur = Math.floor(getCurTime());
+    const dur = Math.floor(getDurTime());
+    if (dur > 0 && cur > 3) {
+      lastValidPlaySec = cur;
+      return cur;
+    }
+    return lastValidPlaySec;
+  };
+
   const saveProgress = (force = false) => {
-    const curPos = item.isLive ? 0 : Math.floor(getCurTime());
-    const curDur = item.isLive ? 0 : Math.floor(getDurTime());
+    const rawPos = item.isLive ? 0 : Math.floor(getCurTime());
+    const rawDur = item.isLive ? 0 : Math.floor(getDurTime());
+    if (!item.isLive && rawDur <= 0) {
+      if (!force || lastValidPlaySec <= 3) return;
+    }
+    const curPos = item.isLive ? 0 : ((rawDur > 0 && rawPos > 2) ? rawPos : lastValidPlaySec);
     if (!item.isLive && !force && curPos <= 2) return;
+    if (!item.isLive && curPos <= 0) return;
     pushHistory({
       ...item,
       episodeIndex: epIndex,
       lineIndex,
       episodeTitle: episodes[epIndex]?.title || '',
       positionSec: curPos,
-      durationSec: curDur
+      durationSec: rawDur > 0 ? rawDur : 0
     });
   };
 
@@ -159,13 +201,18 @@ export function renderPlayer(root, params) {
         <div style="font-size:15px;font-weight:700;color:#fff;">播放遇到问题</div>
         <div style="font-size:13px;color:var(--text-secondary);max-width:460px;">${escapeHtml(text)}</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px;">
+          <button class="pl-pill-btn" id="pl-err-back">返回</button>
           <button class="pl-pill-btn is-active" id="pl-err-retry">重试当前线路</button>
           ${streamIndex + 1 < resolvedStreams.length ? `<button class="pl-pill-btn" id="pl-err-next-stream">切换备用清晰度</button>` : ''}
           ${lines.length > 1 ? `<button class="pl-pill-btn" id="pl-err-next-line">切换下一线路</button>` : ''}
           ${engine === 'web' && state.hostPaths?.mpvAvailable ? `<button class="pl-pill-btn" id="pl-err-mpv">切换 MPV 内核</button>` : ''}
-          <button class="pl-pill-btn" id="pl-err-switch-src">跨源换源</button>
+          ${!item.isLive ? `<button class="pl-pill-btn" id="pl-err-switch-src">侧边栏换源</button>` : ''}
         </div>
       `;
+      ov.querySelector('#pl-err-back')?.addEventListener('click', () => {
+        disposeActivePlayer();
+        popRoute();
+      });
       ov.querySelector('#pl-err-retry')?.addEventListener('click', () => loadCurrentStream());
       ov.querySelector('#pl-err-next-stream')?.addEventListener('click', () => {
         streamIndex = (streamIndex + 1) % resolvedStreams.length;
@@ -177,7 +224,7 @@ export function renderPlayer(root, params) {
         epIndex = Math.min(epIndex, Math.max(0, episodes.length - 1));
         draw();
       });
-      ov.querySelector('#pl-err-switch-src')?.addEventListener('click', () => openCrossSourceModal());
+      ov.querySelector('#pl-err-switch-src')?.addEventListener('click', () => openSwitchDrawer());
       ov.querySelector('#pl-err-mpv')?.addEventListener('click', () => {
         engine = 'mpv_hw';
         saveSettings({ playerEngine: engine });
@@ -187,6 +234,7 @@ export function renderPlayer(root, params) {
   }
 
   const draw = () => {
+    document.getElementById('app')?.classList.toggle('has-player-drawer', drawerOpen);
     const ep = episodes[epIndex] || {};
     const aspectLabel = { fit: '适应', crop: '裁切', stretch: '拉伸', pan: '全景' }[aspectMode] || '适应';
     const engineLabel = { web: 'WebView2', mpv: 'MPV', mpv_hw: 'MPV 硬解' }[engine] || 'WebView2';
@@ -289,7 +337,7 @@ export function renderPlayer(root, params) {
           </div>
         </div>
 
-        ${drawerOpen ? renderDrawer(lines, lineIndex, episodes, epIndex, item, drawerTab, epgGroups, epgExpanded) : ''}
+        ${drawerOpen ? renderDrawer(lines, lineIndex, episodes, epIndex, item, drawerTab, epgGroups, epgExpanded, crossSourceMatches, crossSourceStatus, crossSourceSearching, switchingSourceIdx, lineStatusMap, switchingLineIdx) : ''}
       </div>
     `;
 
@@ -386,6 +434,11 @@ export function renderPlayer(root, params) {
       }, 2500);
     };
     syncMpvBounds();
+    if (stageResizeObs) { stageResizeObs.disconnect(); stageResizeObs = null; }
+    if (stage && typeof ResizeObserver !== 'undefined') {
+      stageResizeObs = new ResizeObserver(() => syncMpvBounds());
+      stageResizeObs.observe(stage);
+    }
     clockTimer = setInterval(() => {
       const clk = root.querySelector('#pl-clock');
       if (clk) clk.textContent = fmtClock();
@@ -440,7 +493,8 @@ export function renderPlayer(root, params) {
       if (!act?.action) return;
       switch (act.action) {
         case 'back': root.querySelector('#pl-back')?.click(); break;
-        case 'switchSource': openCrossSourceModal(); break;
+        case 'openSwitchDrawer':
+        case 'switchSource': openSwitchDrawer(); break;
         case 'openSwitchSource': {
           const cacheKey = `${item.sourceId || ''}:${item.id || ''}:${item.title || ''}`;
           if (crossSourceLoadedKey === cacheKey && (crossSourceMatches.length > 0 || crossSourceSearching || crossSourceStatus)) {
@@ -467,8 +521,9 @@ export function renderPlayer(root, params) {
           break;
         }
         case 'pickSwitchSource': {
-          const picked = crossSourceMatches[Number(act.value || 0)];
-          if (picked) mountCrossSourceMatch(picked);
+          const idx = Number(act.value || 0);
+          const picked = crossSourceMatches[idx];
+          if (picked) mountCrossSourceMatch(picked, idx);
           break;
         }
         case 'more': openMorePlayerOptions(); break;
@@ -683,7 +738,7 @@ export function renderPlayer(root, params) {
 
     root.querySelector('#pl-back')?.addEventListener('click', () => {
       saveProgress(true);
-      cleanup();
+      disposeActivePlayer();
       popRoute();
     });
     root.querySelector('#pl-next-confirm')?.addEventListener('click', () => confirmAutoNext());
@@ -896,8 +951,7 @@ export function renderPlayer(root, params) {
       e.stopPropagation();
       closeAllPopovers();
       closeMoreDropdown();
-      if (switchDropdownOpen) { closeSwitchDropdown(); bumpHud(); }
-      else openSwitchDropdown();
+      openSwitchDrawer();
     });
     root.querySelector('#pl-more-opts')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -977,6 +1031,18 @@ export function renderPlayer(root, params) {
       if (danmakuOn) emitDanmakuAt(video.currentTime, root.querySelector('#danmaku-layer'));
       const d = video.duration;
       if (!d || !isFinite(d)) return;
+      if (rollbackWatchdogTimer) {
+        clearTimeout(rollbackWatchdogTimer);
+        rollbackWatchdogTimer = null;
+        lastGoodSnapshot = null;
+        if (!lineStatusMap.has(lineIndex)) {
+          lineStatusMap.set(lineIndex, { status: 'ok' });
+          if (drawerOpen && drawerTab === 'episodes') updateDrawer(true);
+        }
+      }
+      if (!item.isLive && video.currentTime > 3) {
+        lastValidPlaySec = Math.floor(video.currentTime);
+      }
       const pct = Math.min(100, (video.currentTime / d) * 100);
       if (seek) seek.value = String(pct);
       if (seekFill) seekFill.style.width = `${pct}%`;
@@ -1033,40 +1099,102 @@ export function renderPlayer(root, params) {
     if (!drawerEl) return;
     drawerEl.querySelector('#pl-live-speedtest')?.addEventListener('click', async () => {
       if (lines.length <= 1) return;
-      showToast(`正在测速 ${lines.length} 条直播线路...`);
+      showToast(`正在测速 ${lines.length} 条线路...`);
+      lines.forEach((_, idx) => lineStatusMap.set(idx, { status: 'testing' }));
+      updateDrawer(true);
+      const srcObj = findSourceById(item.sourceId);
       const results = await Promise.all(lines.map(async (l, idx) => {
-        const u = l.episodes?.[epIndex]?.url || l.episodes?.[0]?.url || '';
-        const ms = u ? await testLineLatency(u) : 99999;
-        return { idx, ms };
+        const ep = l.episodes?.[Math.min(epIndex, Math.max(0, (l.episodes?.length || 1) - 1))] || l.episodes?.[0];
+        if (!ep) {
+          lineStatusMap.set(idx, { status: 'bad' });
+          return { idx, ms: 99999 };
+        }
+        try {
+          if (ep.url) {
+            const p = await probeUrlReachable(ep.url, ep.headers || {});
+            lineStatusMap.set(idx, p.ok ? { status: 'ok', ms: p.ms } : { status: 'bad' });
+            return { idx, ms: p.ok ? p.ms : 99999 };
+          }
+          if (ep.link && srcObj) {
+            const streams = await Promise.race([
+              resolveJsSourcePlay(srcObj, ep, {}),
+              new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))
+            ]);
+            const best = streams?.[pickHighestQualityIndex(streams)] || streams?.[0];
+            if (!best) {
+              lineStatusMap.set(idx, { status: 'bad' });
+              return { idx, ms: 99999 };
+            }
+            if (best.manifest || best.processor?.playlist) {
+              lineStatusMap.set(idx, { status: 'ok', ms: 1 });
+              return { idx, ms: 1 };
+            }
+            if (best.url) {
+              const p = await probeUrlReachable(best.url, best.headers || {});
+              lineStatusMap.set(idx, p.ok ? { status: 'ok', ms: p.ms } : { status: 'bad' });
+              return { idx, ms: p.ok ? p.ms : 99999 };
+            }
+          }
+        } catch { }
+        lineStatusMap.set(idx, { status: 'bad' });
+        return { idx, ms: 99999 };
       }));
+      updateDrawer(true);
       results.sort((a, b) => a.ms - b.ms);
       if (results[0] && results[0].ms < 99999) {
-        lastDrawerScrollTop = drawerEl.scrollTop;
-        lineIndex = results[0].idx;
-        episodes = lines[lineIndex]?.episodes || episodes;
-        showToast(`已切换最快线路「${lines[lineIndex].name}」(${results[0].ms}ms)`);
-        draw();
+        const bestIdx = results[0].idx;
+        if (bestIdx !== lineIndex) {
+          await switchLineWithRollback(bestIdx);
+        } else {
+          showToast(`当前线路「${lines[bestIdx].name}」已是最快 (${results[0].ms}ms)`);
+        }
       } else {
-        showToast('测速均超时，请检查网络');
+        showToast('测速均超时，请检查网络或尝试跨源换源');
       }
     });
     drawerEl.querySelectorAll('[data-pl-line]').forEach(btn => btn.addEventListener('click', () => {
-      lastDrawerScrollTop = drawerEl.scrollTop;
-      lineIndex = Number(btn.dataset.plLine);
-      episodes = lines[lineIndex]?.episodes || [];
-      epIndex = 0;
-      catchupRange = null;
-      draw();
+      switchLineWithRollback(Number(btn.dataset.plLine));
     }));
     drawerEl.querySelectorAll('[data-pl-ep]').forEach(btn => btn.addEventListener('click', () => {
+      const nextEp = Number(btn.dataset.plEp);
+      if (nextEp === epIndex) return;
       lastDrawerScrollTop = drawerEl.scrollTop;
-      epIndex = Number(btn.dataset.plEp);
+      saveProgress(true);
+      epIndex = nextEp;
+      resolvedStreams = [];
+      streamIndex = 0;
       catchupRange = null;
-      draw();
+      pendingSeekSec = 0;
+      if (!item.isLive && state.settings.rememberProgress) {
+        const epTitle = episodes[epIndex]?.title || '';
+        const histMatch = state.history.find(h =>
+          h.sourceId === item.sourceId &&
+          ((item.id && h.id === item.id) || normalizeMediaTitle(h.title) === normalizeMediaTitle(item.title)) &&
+          (h.episodeIndex === epIndex || (epTitle && h.episodeTitle === epTitle))
+        );
+        if (histMatch && histMatch.positionSec > 3 && !(histMatch.durationSec > 0 && histMatch.positionSec / histMatch.durationSec >= 0.96)) {
+          pendingSeekSec = histMatch.positionSec;
+        }
+      }
+      if (item.isLive) { epgGroups = []; epgExpanded.clear(); }
+      const titleEl = root.querySelector('#pl-title-text');
+      if (titleEl) titleEl.textContent = `${item.title} · ${episodes[epIndex]?.title || '正片'}`;
+      updateDrawer(true);
+      loadCurrentStream();
+      syncMpvOverlay();
     }));
     drawerEl.querySelectorAll('[data-drawer-tab]').forEach(btn => btn.addEventListener('click', () => {
       drawerTab = btn.dataset.drawerTab;
+      if (drawerTab === 'sources') ensureSwitchSourcesLoaded(false);
       updateDrawer(false);
+    }));
+    drawerEl.querySelector('#pl-drawer-refresh-src')?.addEventListener('click', () => {
+      ensureSwitchSourcesLoaded(true);
+    });
+    drawerEl.querySelectorAll('[data-drawer-switch-idx]').forEach(btn => btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.drawerSwitchIdx);
+      const picked = crossSourceMatches[idx];
+      if (picked) mountCrossSourceMatch(picked, idx);
     }));
     drawerEl.querySelectorAll('[data-epg-date]').forEach(el => el.addEventListener('click', () => {
       const dk = el.dataset.epgDate;
@@ -1103,7 +1231,7 @@ export function renderPlayer(root, params) {
       oldDrawer.remove();
     }
     if (drawerOpen) {
-      shell.insertAdjacentHTML('beforeend', renderDrawer(lines, lineIndex, episodes, epIndex, item, drawerTab, epgGroups, epgExpanded));
+      shell.insertAdjacentHTML('beforeend', renderDrawer(lines, lineIndex, episodes, epIndex, item, drawerTab, epgGroups, epgExpanded, crossSourceMatches, crossSourceStatus, crossSourceSearching, switchingSourceIdx, lineStatusMap, switchingLineIdx));
       const newDrawer = shell.querySelector('.player-drawer');
       if (newDrawer) {
         if (preserveScroll) newDrawer.scrollTop = lastDrawerScrollTop;
@@ -1117,9 +1245,61 @@ export function renderPlayer(root, params) {
       edge.title = drawerOpen ? '收起侧栏' : '展开侧栏';
     }
     const appEl = document.getElementById('app');
-    if (appEl && drawerOpen) appEl.classList.remove('player-hud-hidden');
+    if (appEl) {
+      appEl.classList.toggle('has-player-drawer', drawerOpen);
+      if (drawerOpen) appEl.classList.remove('player-hud-hidden');
+    }
+    applyMpvAspect(aspectMode);
     requestAnimationFrame(() => syncMpvBoundsFn?.());
     syncMpvOverlay();
+  }
+
+  function ensureSwitchSourcesLoaded(forceRefresh = false) {
+    const titleKey = normalizeMediaTitle(item.title) || item.title || '';
+    const apiKey = `cross_src:${titleKey}`;
+    if (!forceRefresh) {
+      if (crossSourceLoadedKey === titleKey && (crossSourceMatches.length > 0 || crossSourceSearching || crossSourceStatus)) {
+        return;
+      }
+      const cached = state.apiCache.get(apiKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        crossSourceMatches = cached.matches || [];
+        crossSourceStatus = cached.status || `跨源换源 · 共 ${crossSourceMatches.length} 条结果`;
+        crossSourceLoadedKey = titleKey;
+        return;
+      }
+    }
+    if (crossSourceSearching) return;
+    crossSourceLoadedKey = titleKey;
+    crossSourceSearching = true;
+    crossSourceStatus = '正在并行搜索可用片源...';
+    if (drawerOpen && drawerTab === 'sources') updateDrawer(true);
+    startCrossSourceSearch((status) => {
+      crossSourceStatus = status;
+      if (drawerOpen && drawerTab === 'sources') updateDrawer(true);
+    }).finally(() => {
+      crossSourceSearching = false;
+      const finalStatus = `跨源换源 · 共 ${crossSourceMatches.length} 条结果`;
+      crossSourceStatus = finalStatus;
+      state.apiCache.set(apiKey, {
+        matches: [...crossSourceMatches],
+        status: finalStatus,
+        expiresAt: Date.now() + 15 * 60_000
+      });
+      if (drawerOpen && drawerTab === 'sources') updateDrawer(true);
+    });
+  }
+
+  function openSwitchDrawer() {
+    if (drawerOpen && drawerTab === 'sources') {
+      drawerOpen = false;
+      updateDrawer(false);
+      return;
+    }
+    drawerOpen = true;
+    drawerTab = 'sources';
+    ensureSwitchSourcesLoaded(false);
+    updateDrawer(false);
   }
 
   function updateGeekOverlay() {
@@ -1139,7 +1319,7 @@ export function renderPlayer(root, params) {
   function seekTo(sec) {
     if (engine !== 'web') {
       mpvState.timePos = sec;
-      seekLockUntil = Date.now() + 700;
+      seekLockUntil = Date.now() + 1800;
       callHost('mpv.seek', { seconds: sec });
     } else {
       const v = root.querySelector('#video-el');
@@ -1186,8 +1366,43 @@ export function renderPlayer(root, params) {
   async function loadCurrentStream() {
     cleanup(true);
     const video = root.querySelector('#video-el');
+    if (!video) return;
+
+    if (episodes.length === 0 && params.lazyLiveDetail && params.sourceData) {
+      setStatusOverlay('loading', '正在连接频道...');
+      try {
+        const cacheKey = `live_detail:${item.sourceId || ''}:${item.link || item.id || ''}`;
+        const cached = state.apiCache.get(cacheKey);
+        let d = (cached && cached.expiresAt > Date.now()) ? cached.data : null;
+        if (!d) {
+          d = await loadJsSourceDetail(params.sourceData, item);
+          if (d?.lines?.length > 0) {
+            state.apiCache.set(cacheKey, { data: d, expiresAt: Date.now() + 5 * 60_000 });
+          }
+        }
+        if (d?.lines?.length > 0 && d.lines[0].episodes?.length > 0) {
+          lines = d.lines;
+          lineIndex = 0;
+          episodes = d.lines[0].episodes;
+          epIndex = 0;
+          Object.assign(item, d, { isLive: true });
+          const titleEl = root.querySelector('#pl-title-text');
+          if (titleEl) titleEl.textContent = `${item.title} · ${episodes[0]?.title || '直播'}`;
+          if (drawerOpen) updateDrawer(true);
+        } else {
+          setStatusOverlay('error', '未获取到频道播放线路');
+          return;
+        }
+      } catch (e) {
+        const msg = formatSourceError(e);
+        logDiag('error', 'liveDetail', msg);
+        setStatusOverlay('error', msg);
+        return;
+      }
+    }
+
     const ep = episodes[epIndex];
-    if (!video || !ep) return;
+    if (!ep) return;
 
     setStatusOverlay('loading', '正在解析播放地址...');
 
@@ -1204,7 +1419,11 @@ export function renderPlayer(root, params) {
       try {
         const src = findSourceById(item.sourceId);
         if (src) {
+          const prevEmpty = resolvedStreams.length === 0;
           resolvedStreams = await resolveJsSourcePlay(src, ep, catchupRange || {});
+          if (prevEmpty && streamIndex === 0 && resolvedStreams.length > 1) {
+            streamIndex = pickHighestQualityIndex(resolvedStreams);
+          }
           syncStreamButton();
         }
       } catch (e) {
@@ -1245,6 +1464,26 @@ export function renderPlayer(root, params) {
     if (manifest) {
       playUrl = await registerMemoryHls(manifest, baseUrl, headers);
       isHls = true;
+      if (item.isLive && !catchupRange && activeProcessor?.playlist) {
+        try {
+          const memId = new URL(playUrl).searchParams.get('id');
+          const src = findSourceById(item.sourceId);
+          if (memId && src) {
+            let refreshing = false;
+            liveManifestTimer = setInterval(async () => {
+              if (refreshing) return;
+              refreshing = true;
+              try {
+                const plRes = await invokeMediaPlaylist(src, { context: activeProcessor.context || {} });
+                if (plRes?.manifest) {
+                  await updateMemoryHls(memId, plRes.manifest, plRes.baseUrl || rawUrl, headers);
+                }
+              } catch { }
+              finally { refreshing = false; }
+            }, 3500);
+          }
+        } catch { }
+      }
     } else if (rawUrl) {
       const baseProxy = buildMediaProxyUrl(rawUrl, headers);
       playUrl = adFilter ? `${baseProxy}&adFilter=1` : baseProxy;
@@ -1259,7 +1498,15 @@ export function renderPlayer(root, params) {
     setStatusOverlay('loading', '正在连接媒体流...');
 
     if (engine !== 'web') {
-      const ok = await callHost('mpv.play', { url: rawUrl || playUrl, headers, hwdec: engine === 'mpv_hw', startSec: pendingSeekSec });
+      mpvState = { paused: false, timePos: pendingSeekSec || 0, duration: 0, bufferedEnd: 0, width: 0, height: 0, dropped: 0 };
+      const useProxyUrl = Boolean(manifest || (item.isLive && headers && Object.keys(headers).length > 0));
+      const ok = await callHost('mpv.play', {
+        url: useProxyUrl ? playUrl : (rawUrl || playUrl),
+        headers: useProxyUrl ? {} : headers,
+        hwdec: engine === 'mpv_hw' || engine === 'auto',
+        startSec: pendingSeekSec,
+        isLive: Boolean(item.isLive && !catchupRange)
+      });
       if (ok) {
         if (pendingSeekSec > 0) {
           showToast(`已从 ${fmtTime(pendingSeekSec)} 续播`);
@@ -1278,13 +1525,30 @@ export function renderPlayer(root, params) {
           mpvPolling = true;
           try {
             const fresh = await callHost('mpv.getState');
-            if (Date.now() < seekLockUntil) fresh.timePos = mpvState.timePos;
+            if (fresh.duration <= 0 && mpvState.duration > 0) fresh.duration = mpvState.duration;
+            if (Date.now() < seekLockUntil || (fresh.timePos <= 0 && mpvState.timePos > 0 && fresh.duration > 0)) {
+              fresh.timePos = mpvState.timePos;
+            }
             mpvState = fresh;
             trackPollTicks++;
             if (trackPollTicks === 1 || trackPollTicks === 3 || trackPollTicks % 20 === 0) {
               try { mpvTracksCache = (await callHost('mpv.getTracks')) || { audio: [], sub: [] }; } catch { }
             }
             if (danmakuOn) emitDanmakuAt(mpvState.timePos, root.querySelector('#danmaku-layer'));
+            if (mpvState.duration > 0 || mpvState.timePos > 1) {
+              if (rollbackWatchdogTimer) {
+                clearTimeout(rollbackWatchdogTimer);
+                rollbackWatchdogTimer = null;
+                lastGoodSnapshot = null;
+                if (!lineStatusMap.has(lineIndex)) {
+                  lineStatusMap.set(lineIndex, { status: 'ok' });
+                  if (drawerOpen && drawerTab === 'episodes') updateDrawer(true);
+                }
+              }
+              if (!item.isLive && mpvState.duration > 0 && mpvState.timePos > 3) {
+                lastValidPlaySec = Math.floor(mpvState.timePos);
+              }
+            }
             if (mpvState.duration > 0) {
               checkAutoNextCountdown(mpvState.timePos, mpvState.duration);
             }
@@ -1344,14 +1608,26 @@ export function renderPlayer(root, params) {
 
   async function loadLiveEpg(ep) {
     try {
-      let list = [];
       const src = findSourceById(item.sourceId);
       const epPrefix = ep?.link ? ['mht:episode:', 'wbx:episode:', ['we', 'box'].join('') + ':episode:'].find(p => ep.link.startsWith(p)) : '';
+      let cacheKey = `epg:${item.sourceId || ''}:${item.epgId || item.title || ''}`;
+      let identity = null;
       if (src && epPrefix) {
-        const identity = JSON.parse(decodeURIComponent(ep.link.slice(epPrefix.length)));
-        list = await loadJsSourceProgrammes(src, identity.contentId, false);
-      } else {
-        list = await loadXmltvProgrammes(item.epgUrl, item.title, item.epgId);
+        identity = JSON.parse(decodeURIComponent(ep.link.slice(epPrefix.length)));
+        cacheKey = `epg:${item.sourceId || ''}:${identity.contentId || ''}`;
+      }
+
+      const cached = state.apiCache.get(cacheKey);
+      let list = (cached && cached.expiresAt > Date.now()) ? cached.data : null;
+      if (!list) {
+        if (src && identity) {
+          list = await loadJsSourceProgrammes(src, identity.contentId, false);
+        } else {
+          list = await loadXmltvProgrammes(item.epgUrl, item.title, item.epgId);
+        }
+        if (Array.isArray(list) && list.length > 0) {
+          state.apiCache.set(cacheKey, { data: list, expiresAt: Date.now() + 10 * 60_000 });
+        }
       }
       epgGroups = groupProgrammesByDate(list || []);
       for (const g of epgGroups) if (g.isToday) epgExpanded.add(g.dateKey);
@@ -1826,30 +2102,171 @@ export function renderPlayer(root, params) {
     startCrossSourceSearch(renderList);
   }
 
-  async function mountCrossSourceMatch(m) {
-    const keepSec = Math.floor(getCurTime());
-    cleanup();
-    if (m.kind === 'js') {
-      state.route = { name: 'detail', params: { item: m.item } };
-    } else {
-      const froms = String(m.raw.vod_play_from || '').split('$$$');
-      const groups = String(m.raw.vod_play_url || '').split('$$$');
-      const newLines = groups.map((g, i) => ({
-        name: froms[i] || `线路 ${i + 1}`,
-        episodes: g.split('#').filter(Boolean).map(seg => { const [t, u] = seg.split('$'); return { title: u ? t : '正片', url: u || t }; })
-      }));
-      const targetEpIdx = Math.min(epIndex, (newLines[0]?.episodes?.length || 1) - 1);
-      state.route = { name: 'player', params: { item: { ...item, sourceId: m.sourceId }, lines: newLines, lineIndex: 0, episodes: newLines[0]?.episodes || [], episodeIndex: targetEpIdx, resumePositionSec: keepSec } };
+  async function mountCrossSourceMatch(m, idx = -1) {
+    if (switchingSourceIdx >= 0) return;
+    const targetSrcId = m.item?.sourceId || m.sourceId || '';
+    if (targetSrcId && targetSrcId === item.sourceId && (!m.item?.id || m.item.id === item.id)) {
+      showToast('当前正在播放该源');
+      return;
     }
-    notify();
+
+    switchingSourceIdx = idx;
+    if (drawerOpen && drawerTab === 'sources') updateDrawer(true);
+
+    try {
+      let newLines = [];
+      let nextItemPatch = {};
+      let jsSrc = null;
+
+      if (m.kind === 'js') {
+        jsSrc = findSourceById(m.item?.sourceId);
+        if (!jsSrc) throw new Error('内容源不存在');
+        const detail = await loadJsSourceDetail(jsSrc, m.item);
+        newLines = detail?.lines || [];
+        nextItemPatch = { ...m.item, ...detail, sourceId: jsSrc.id };
+      } else {
+        const froms = String(m.raw.vod_play_from || '').split('$$$');
+        const groups = String(m.raw.vod_play_url || '').split('$$$');
+        newLines = groups.map((g, i) => ({
+          name: froms[i] || `线路 ${i + 1}`,
+          episodes: g.split('#').filter(Boolean).map(seg => { const [t, u] = seg.split('$'); return { title: u ? t : '正片', url: u || t }; })
+        })).filter(l => l.episodes.length > 0);
+        nextItemPatch = { sourceId: m.sourceId };
+      }
+
+      if (!newLines.length || !newLines[0]?.episodes?.length) {
+        throw new Error('暂无可用线路');
+      }
+
+      const targetLineIdx = pickBestLineIndex(newLines);
+      const targetEpIdx = Math.min(epIndex, Math.max(0, newLines[targetLineIdx].episodes.length - 1));
+      const targetEp = newLines[targetLineIdx].episodes[targetEpIdx];
+
+      let nextResolved = [];
+      let nextStreamIdx = 0;
+      let nextRawUrl = targetEp.url || '';
+      let nextHeaders = targetEp.headers || {};
+      let nextManifest = '';
+      let nextBaseUrl = '';
+      let nextMime = '';
+      let nextProcessor = null;
+
+      if (!nextRawUrl && targetEp.link && jsSrc) {
+        nextResolved = await resolveJsSourcePlay(jsSrc, targetEp, {});
+        if (nextResolved.length > 1) nextStreamIdx = pickHighestQualityIndex(nextResolved);
+      }
+
+      if (nextResolved.length > 0) {
+        const pick = nextResolved[nextStreamIdx] || nextResolved[0];
+        nextRawUrl = pick.url || '';
+        nextHeaders = pick.headers || {};
+        nextManifest = pick.manifest || '';
+        nextBaseUrl = pick.baseUrl || '';
+        nextMime = pick.mimeType || pick.mime || '';
+        nextProcessor = pick.processor || null;
+        if (pick.processor?.playlist && jsSrc) {
+          const plRes = await invokeMediaPlaylist(jsSrc, { context: pick.processor.context || {} });
+          if (plRes?.manifest) {
+            nextManifest = plRes.manifest;
+            nextBaseUrl = plRes.baseUrl || nextRawUrl;
+          }
+        }
+      }
+
+      const adFilter = state.settings.adFilterScope === 'all' || (state.settings.adFilterScope === 'vod' && String(nextItemPatch.sourceId || '').startsWith('vod_'));
+      let nextPlayUrl = '';
+      let nextIsHls = false;
+      if (nextManifest) {
+        nextPlayUrl = await registerMemoryHls(nextManifest, nextBaseUrl, nextHeaders);
+        nextIsHls = true;
+      } else if (nextRawUrl) {
+        const baseProxy = buildMediaProxyUrl(nextRawUrl, nextHeaders);
+        nextPlayUrl = adFilter ? `${baseProxy}&adFilter=1` : baseProxy;
+        nextIsHls = /\.m3u8(\?|$|#)/i.test(nextRawUrl) || /mpegurl|hls/i.test(nextMime);
+      }
+
+      if (!nextPlayUrl) throw new Error('未获取到有效播放地址');
+
+      const exactSec = getEffectivePlaySec();
+
+      Object.assign(item, nextItemPatch);
+      lines = newLines;
+      lineIndex = targetLineIdx;
+      episodes = lines[lineIndex].episodes;
+      epIndex = targetEpIdx;
+      resolvedStreams = nextResolved;
+      streamIndex = nextStreamIdx;
+      catchupRange = null;
+      switchingSourceIdx = -1;
+      lineStatusMap = new Map();
+      lastGoodSnapshot = null;
+      clearTimeout(rollbackWatchdogTimer);
+      rollbackWatchdogTimer = null;
+
+      const titleEl = root.querySelector('#pl-title-text');
+      if (titleEl) titleEl.textContent = `${item.title} · ${episodes[epIndex]?.title || '正片'}`;
+      const lineTag = root.querySelector('.player-hud-top .pill-tag');
+      if (lineTag) lineTag.textContent = lines[lineIndex]?.name || '';
+      syncStreamButton();
+      if (drawerOpen) updateDrawer(true);
+
+      if (engine !== 'web') {
+        const useProxyUrl = Boolean(nextManifest);
+        const ok = await callHost('mpv.play', {
+          url: useProxyUrl ? nextPlayUrl : (nextRawUrl || nextPlayUrl),
+          headers: useProxyUrl ? {} : nextHeaders,
+          hwdec: engine === 'mpv_hw' || engine === 'auto',
+          startSec: exactSec > 3 ? exactSec : 0,
+          isLive: false
+        });
+        if (!ok) throw new Error('播放器内核切流失败');
+        setStatusOverlay('hidden');
+        applyMpvAspect(aspectMode);
+        syncMpvOverlay();
+      } else {
+        pendingSeekSec = exactSec > 3 ? exactSec : 0;
+        const video = root.querySelector('#video-el');
+        if (video) {
+          if (hls) { hls.destroy(); hls = null; }
+          if (nextIsHls && window.Hls && window.Hls.isSupported()) {
+            const hlsCfg = {};
+            if (nextProcessor && (nextProcessor.request || nextProcessor.response) && jsSrc) {
+              hlsCfg.loader = createSourceHlsLoader(jsSrc, nextProcessor, nextHeaders);
+            }
+            hls = new window.Hls(hlsCfg);
+            hls.loadSource(nextPlayUrl);
+            hls.attachMedia(video);
+            hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+              if (pendingSeekSec > 0) {
+                try { video.currentTime = pendingSeekSec; } catch { }
+                pendingSeekSec = 0;
+              }
+              setStatusOverlay('hidden');
+              video.play().catch(() => {});
+            });
+          } else {
+            video.src = nextPlayUrl;
+            video.play().catch(() => {});
+          }
+        }
+      }
+
+      const tip = `已无感切换至「${m.sub}」${exactSec > 3 ? ` · 续播 ${fmtTime(exactSec)}` : ''}`;
+      showOsd(tip);
+      showToast(tip);
+    } catch (e) {
+      switchingSourceIdx = -1;
+      if (drawerOpen && drawerTab === 'sources') updateDrawer(true);
+      showToast(`「${m.sub}」暂不可用（${e.message || '网络异常'}），已保持当前播放`);
+    }
   }
 
   async function startCrossSourceSearch(onUpdate) {
     crossSourceMatches = [];
     const jsList = state.sources.js
-      .filter(s => s.enabled !== false && s.category !== 'live' && s.id !== item.sourceId)
+      .filter(s => s.enabled !== false && s.category !== 'live')
       .sort((a, b) => (a.lastCheck?.ms ?? 99999) - (b.lastCheck?.ms ?? 99999));
-    const vodList = state.sources.vod.filter(s => s.enabled !== false && s.id !== item.sourceId);
+    const vodList = state.sources.vod.filter(s => s.enabled !== false);
     const total = jsList.length + vodList.length;
     let done = 0;
 
@@ -2012,6 +2429,11 @@ export function renderPlayer(root, params) {
 
   function applyMpvAspect(mode) {
     if (engine === 'web') return;
+    if (drawerOpen) {
+      callHost('mpv.setProp', { name: 'keepaspect', value: 'yes' });
+      callHost('mpv.setProp', { name: 'panscan', value: '0.0' });
+      return;
+    }
     if (mode === 'crop' || mode === 'pan') {
       callHost('mpv.setProp', { name: 'keepaspect', value: 'yes' });
       callHost('mpv.setProp', { name: 'panscan', value: '1.0' });
@@ -2123,18 +2545,199 @@ export function renderPlayer(root, params) {
     clearInterval(clockTimer);
     if (!keepKeys) { clearInterval(saveTimer); saveTimer = null; }
     clearInterval(mpvPollTimer);
+    clearInterval(liveManifestTimer);
+    liveManifestTimer = null;
     clearInterval(nextPromptTimer);
     nextPromptTimer = null;
-    if (!keepKeys) document.getElementById('app')?.classList.remove('player-hud-hidden');
-    if (engine !== 'web') callHost('mpv.stop');
-    if (!keepKeys && root._cleanupKeys) { root._cleanupKeys(); root._cleanupKeys = null; }
+    if (!keepKeys) {
+      clearTimeout(rollbackWatchdogTimer);
+      rollbackWatchdogTimer = null;
+      if (stageResizeObs) { stageResizeObs.disconnect(); stageResizeObs = null; }
+      if (activePlayerParams === params) {
+        activePlayerCleanup = null;
+        activePlayerParams = null;
+      }
+      document.getElementById('app')?.classList.remove('player-hud-hidden');
+      document.getElementById('app')?.classList.remove('has-player-drawer');
+      if (engine !== 'web') callHost('mpv.stop');
+      callHost('window.fullscreen', { enable: false }).catch(() => {});
+      if (root._cleanupKeys) { root._cleanupKeys(); root._cleanupKeys = null; }
+    }
     if (hls) { hls.destroy(); hls = null; }
   }
 
+  async function probeUrlReachable(url, headers = {}) {
+    if (!url) return { ok: false, ms: 99999 };
+    if (url.includes('/memory-hls')) return { ok: true, ms: 1 };
+    const t0 = performance.now();
+    try {
+      const res = await callHost('http.request', {
+        url,
+        method: 'GET',
+        headers: { ...headers, Range: 'bytes=0-1' },
+        timeoutSec: 5,
+        proxyUrl: state.settings.httpProxy || undefined
+      });
+      const ok = Boolean(res?.ok || res?.status === 200 || res?.status === 206 || res?.status === 416);
+      return { ok, ms: Math.round(performance.now() - t0) };
+    } catch {
+      return { ok: false, ms: 99999 };
+    }
+  }
+
+  async function switchLineWithRollback(nextLine) {
+    if (nextLine === lineIndex || switchingLineIdx >= 0 || nextLine < 0 || nextLine >= lines.length) return;
+    const targetEpisodes = lines[nextLine]?.episodes || [];
+    if (targetEpisodes.length === 0) {
+      lineStatusMap.set(nextLine, { status: 'bad' });
+      updateDrawer(true);
+      showToast(`线路「${lines[nextLine]?.name || ''}」暂无剧集`);
+      return;
+    }
+
+    const keepSec = getEffectivePlaySec();
+    const prevSnapshot = {
+      lineIndex,
+      epIndex,
+      episodes,
+      resolvedStreams: [...resolvedStreams],
+      streamIndex
+    };
+    const targetEpIdx = Math.min(epIndex, Math.max(0, targetEpisodes.length - 1));
+    const targetEp = targetEpisodes[targetEpIdx];
+
+    switchingLineIdx = nextLine;
+    lineStatusMap.set(nextLine, { status: 'testing' });
+    updateDrawer(true);
+
+    let preStreams = [];
+    let preStreamIdx = 0;
+    let probeMs = 0;
+
+    try {
+      const srcObj = findSourceById(item.sourceId);
+      if (targetEp.url) {
+        const p = await probeUrlReachable(targetEp.url, targetEp.headers || {});
+        if (!p.ok) throw new Error('线路连接超时');
+        probeMs = p.ms;
+      } else if (targetEp.link && srcObj) {
+        preStreams = await Promise.race([
+          resolveJsSourcePlay(srcObj, targetEp, {}),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('解析超时')), 5500))
+        ]);
+        if (!preStreams || preStreams.length === 0) throw new Error('未获取到播放地址');
+        preStreamIdx = pickHighestQualityIndex(preStreams);
+        const pick = preStreams[preStreamIdx] || preStreams[0];
+        if (pick?.url && !pick.manifest && !pick.processor?.playlist) {
+          const p = await probeUrlReachable(pick.url, pick.headers || {});
+          if (!p.ok) throw new Error('媒体流连接失败');
+          probeMs = p.ms;
+        } else {
+          probeMs = 1;
+        }
+      }
+    } catch (e) {
+      lineStatusMap.set(nextLine, { status: 'bad' });
+      switchingLineIdx = -1;
+      updateDrawer(true);
+      showToast(`线路「${lines[nextLine]?.name || ''}」不可用（${e.message || '超时'}），已保持当前播放`);
+      return;
+    }
+
+    lineStatusMap.set(nextLine, { status: 'ok', ms: probeMs });
+    switchingLineIdx = -1;
+    lastGoodSnapshot = prevSnapshot;
+    lineIndex = nextLine;
+    episodes = targetEpisodes;
+    epIndex = targetEpIdx;
+    resolvedStreams = preStreams;
+    streamIndex = preStreamIdx;
+    catchupRange = null;
+    pendingSeekSec = !item.isLive && keepSec > 3 ? keepSec : 0;
+    if (item.isLive) { epgGroups = []; epgExpanded.clear(); }
+
+    const titleEl = root.querySelector('#pl-title-text');
+    if (titleEl) titleEl.textContent = `${item.title} · ${episodes[epIndex]?.title || '正片'}`;
+    const lineTag = root.querySelector('.player-hud-top .pill-tag');
+    if (lineTag) lineTag.textContent = lines[lineIndex]?.name || '';
+    updateDrawer(true);
+    await loadCurrentStream();
+    syncMpvOverlay();
+
+    clearTimeout(rollbackWatchdogTimer);
+    if (!item.isLive) {
+      rollbackWatchdogTimer = setTimeout(async () => {
+        rollbackWatchdogTimer = null;
+        if (state.route?.name !== 'player') return;
+        const dur = getDurTime();
+        const cur = getCurTime();
+        if (dur <= 0 && cur <= 0.5 && lastGoodSnapshot) {
+          const snap = lastGoodSnapshot;
+          lastGoodSnapshot = null;
+          lineStatusMap.set(lineIndex, { status: 'bad' });
+          lineIndex = snap.lineIndex;
+          episodes = snap.episodes;
+          epIndex = snap.epIndex;
+          resolvedStreams = snap.resolvedStreams;
+          streamIndex = snap.streamIndex;
+          pendingSeekSec = lastValidPlaySec > 3 ? lastValidPlaySec : 0;
+          const tEl = root.querySelector('#pl-title-text');
+          if (tEl) tEl.textContent = `${item.title} · ${episodes[epIndex]?.title || '正片'}`;
+          const lt = root.querySelector('.player-hud-top .pill-tag');
+          if (lt) lt.textContent = lines[lineIndex]?.name || '';
+          updateDrawer(true);
+          await loadCurrentStream();
+          syncMpvOverlay();
+          showToast(`线路加载超时，已自动回滚至「${lines[lineIndex]?.name || '原线路'}」`);
+        }
+      }, 8000);
+    }
+  }
+
+  activePlayerCleanup = () => cleanup(false);
   draw();
 }
 
-function renderDrawer(lines, lineIndex, episodes, epIndex, item, drawerTab, epgGroups, epgExpanded) {
+function pickBestLineIndex(lineList) {
+  if (!Array.isArray(lineList) || lineList.length <= 1) return 0;
+  let bestIdx = 0;
+  let bestScore = -9999;
+  for (let i = 0; i < lineList.length; i++) {
+    const l = lineList[i];
+    if (!l?.episodes?.length) continue;
+    const n = String(l.name || '').toUpperCase();
+    let sc = 0;
+    if (/花絮|预告|預告|抢先|搶先|片段|彩蛋|特辑|PV|MV/.test(n)) sc -= 200;
+    if (/4K|2160/.test(n)) sc += 100;
+    else if (/蓝光|藍光|原画|BD/.test(n)) sc += 80;
+    else if (/1080/.test(n)) sc += 60;
+    else if (/超清|高清|HD/.test(n)) sc += 40;
+    if (sc > bestScore) { bestScore = sc; bestIdx = i; }
+  }
+  return bestIdx;
+}
+
+function pickHighestQualityIndex(streams) {
+  if (!Array.isArray(streams) || streams.length <= 1) return 0;
+  const scoreStream = (s) => {
+    const txt = `${s?.name || ''} ${s?.label || ''} ${s?.url || ''}`.toUpperCase();
+    if (/4K|2160/.test(txt)) return 500;
+    if (/原画|蓝光|藍光|BD/.test(txt)) return 400;
+    if (/1080/.test(txt)) return 300;
+    if (/超清/.test(txt)) return 220;
+    if (/720|高清|HD/.test(txt)) return 150;
+    return 50;
+  };
+  let bestIdx = 0;
+  let bestScore = scoreStream(streams[0]);
+  for (let i = 1; i < streams.length; i++) {
+    const sc = scoreStream(streams[i]);
+    if (sc > bestScore) { bestScore = sc; bestIdx = i; }
+  }
+  return bestIdx;
+}
+
+function renderDrawer(lines, lineIndex, episodes, epIndex, item, drawerTab, epgGroups, epgExpanded, crossSourceMatches = [], crossSourceStatus = '', crossSourceSearching = false, switchingSourceIdx = -1, lineStatusMap = new Map(), switchingLineIdx = -1) {
   const nowSec = Math.floor(Date.now() / 1000);
   const reminders = new Set(getReminders().map(r => r.id));
 
@@ -2142,13 +2745,39 @@ function renderDrawer(lines, lineIndex, episodes, epIndex, item, drawerTab, epgG
     <aside class="player-drawer">
       <div style="display:flex;gap:8px;margin-bottom:14px;">
         <button class="chip-btn ${drawerTab === 'episodes' ? 'is-active' : ''}" data-drawer-tab="episodes" style="height:30px;flex:1;">${item.isLive ? '频道/线路' : '选集'}</button>
-        ${item.isLive ? `<button class="chip-btn ${drawerTab === 'epg' ? 'is-active' : ''}" data-drawer-tab="epg" style="height:30px;flex:1;">节目单</button>` : ''}
+        ${item.isLive ? `<button class="chip-btn ${drawerTab === 'epg' ? 'is-active' : ''}" data-drawer-tab="epg" style="height:30px;flex:1;">节目单</button>` : `<button class="chip-btn ${drawerTab === 'sources' ? 'is-active' : ''}" data-drawer-tab="sources" style="height:30px;flex:1;">换源</button>`}
       </div>
 
-      ${drawerTab === 'epg' ? `
+      ${drawerTab === 'sources' && !item.isLive ? `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+          <span style="font-size:12px;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(crossSourceStatus || '选择可用内容源原地无感切换')}</span>
+          <button class="chip-btn" id="pl-drawer-refresh-src" style="height:26px;padding:0 10px;font-size:11.5px;flex:0 0 auto;" ${crossSourceSearching ? 'disabled' : ''}>${crossSourceSearching ? '搜索中' : '刷新'}</button>
+        </div>
+        ${crossSourceMatches.length === 0 ? `<div style="color:var(--text-secondary);font-size:12.5px;padding:20px 0;text-align:center;">${crossSourceSearching ? '正在并行搜索其他内容源...' : '暂无可用换源结果'}</div>` : `
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${crossSourceMatches.map((m, idx) => {
+              const srcId = m.item?.sourceId || m.sourceId || '';
+              const isCurrent = Boolean(srcId && srcId === item.sourceId && (!m.item?.id || m.item.id === item.id));
+              const isSwitching = switchingSourceIdx === idx;
+              return `
+                <button class="chip-btn ${isCurrent ? 'is-active' : ''}" data-drawer-switch-idx="${idx}" ${isSwitching ? 'disabled' : ''} style="height:auto;padding:9px 11px;display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:left;border-radius:10px;${isSwitching ? 'opacity:0.78;' : ''}">
+                  <div style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                    <span style="font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(m.sub || m.title)}</span>
+                    <div style="display:flex;align-items:center;gap:6px;flex:0 0 auto;">
+                      ${isSwitching ? `<span style="font-size:10.5px;font-weight:700;">切换中...</span>` : (isCurrent ? `<span style="font-size:10.5px;font-weight:700;">当前播放</span>` : '')}
+                      ${m.latencyMs ? `<span style="font-size:11px;opacity:0.9;">${m.latencyMs}ms</span>` : ''}
+                    </div>
+                  </div>
+                  ${(m.tags && m.tags.length > 0) ? `<div style="display:flex;gap:4px;flex-wrap:wrap;">${m.tags.map(t => `<span style="font-size:10px;padding:1px 6px;border-radius:999px;background:${isCurrent ? 'rgba(255,255,255,0.2)' : 'var(--accent-tint)'};color:${isCurrent ? 'inherit' : 'var(--accent-primary)'};">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
+                </button>
+              `;
+            }).join('')}
+          </div>
+        `}
+      ` : drawerTab === 'epg' ? `
         ${epgGroups.length === 0 ? `<div style="color:var(--text-secondary);font-size:13px;padding:24px 0;text-align:center;">暂无节目单数据</div>` : epgGroups.map(g => `
           <div style="margin-bottom:8px;">
-            <div data-epg-date="${g.dateKey}" style="padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.06);font-size:13px;font-weight:600;cursor:pointer;display:flex;justify-content:space-between;">
+            <div data-epg-date="${g.dateKey}" style="padding:8px 10px;border-radius:8px;background:var(--bg-elevated);border:1px solid var(--border-subtle);color:var(--text-primary);font-size:13px;font-weight:600;cursor:pointer;display:flex;justify-content:space-between;">
               <span>${escapeHtml(g.label)}</span>
               <span>${epgExpanded.has(g.dateKey) ? '▾' : '▸'}</span>
             </div>
@@ -2164,7 +2793,7 @@ function renderDrawer(lines, lineIndex, episodes, epIndex, item, drawerTab, epgG
                   return `
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 8px;border-radius:8px;background:${isNow ? 'var(--accent-tint)' : 'transparent'};font-size:12.5px;">
                       <span style="color:var(--text-secondary);min-width:40px;">${hm}</span>
-                      <span style="flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(p.title)}</span>
+                      <span style="flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-primary);">${escapeHtml(p.title)}</span>
                       ${isPast && p.catchup ? `<button class="chip-btn" data-catchup-idx="${g.dateKey}|${idx}" style="height:24px;padding:0 8px;font-size:11px;">回看</button>` : ''}
                       ${isFuture ? `<button class="chip-btn ${reminders.has(remKey) ? 'is-active' : ''}" data-remind-idx="${g.dateKey}|${idx}" style="height:24px;padding:0 8px;font-size:11px;">${reminders.has(remKey) ? '已预约' : '预约'}</button>` : ''}
                       ${isNow ? `<span style="color:var(--accent-primary);font-size:11px;font-weight:700;">直播中</span>` : ''}
@@ -2179,10 +2808,20 @@ function renderDrawer(lines, lineIndex, episodes, epIndex, item, drawerTab, epgG
       ${lines.length > 1 ? `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
           <span style="font-size:12px;color:var(--text-secondary);">线路 (${lines.length})</span>
-          ${item.isLive ? `<button class="chip-btn" id="pl-live-speedtest" style="height:26px;padding:0 10px;font-size:11.5px;">测速选最快</button>` : ''}
+          <button class="chip-btn" id="pl-live-speedtest" style="height:26px;padding:0 10px;font-size:11.5px;">测速选最快</button>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;">
-          ${lines.map((l, idx) => `<button class="chip-btn ${idx === lineIndex ? 'is-active' : ''}" data-pl-line="${idx}" style="height:30px;padding:0 10px;font-size:12px;">${escapeHtml(l.name)}</button>`).join('')}
+          ${lines.map((l, idx) => {
+            const st = lineStatusMap.get(idx);
+            const isTesting = switchingLineIdx === idx || st?.status === 'testing';
+            const isBad = st?.status === 'bad';
+            const suffix = isTesting
+              ? ' · 检测中'
+              : isBad
+                ? ' · 异常'
+                : (st?.status === 'ok' && st.ms > 1 ? ` · ${st.ms}ms` : '');
+            return `<button class="chip-btn ${idx === lineIndex ? 'is-active' : ''}" data-pl-line="${idx}" style="height:30px;padding:0 10px;font-size:12px;${isBad && idx !== lineIndex ? 'opacity:0.55;' : ''}">${escapeHtml(l.name)}${suffix ? `<span style="font-size:10.5px;margin-left:3px;color:${isBad ? 'var(--accent-danger)' : (idx === lineIndex ? 'inherit' : 'var(--accent-primary)')};">${escapeHtml(suffix)}</span>` : ''}</button>`;
+          }).join('')}
         </div>
       ` : ''}
         <div class="episode-grid">
