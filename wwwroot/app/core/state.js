@@ -1,10 +1,10 @@
 import { callHost } from './bridge.js';
 
 export const BUILD_INFO = {
-  version: '1.0.2',
-  build: '3',
-  timestamp: '2026-12-24',
-  revision: 'fix-known-issues'
+  version: '1.0.3',
+  build: '4',
+  timestamp: '2026-12-26',
+  revision: 'player-download-audio-upgrade'
 };
 
 export const DEFAULT_SETTINGS = {
@@ -18,15 +18,30 @@ export const DEFAULT_SETTINGS = {
   playerEngine: 'web',      // web | mpv | mpv_hw
   aspectMode: 'fit',        // fit | crop | stretch | pan
   playerVolume: 1.0,
+  audioEnhanceMode: 'off',  // off | loud | voice | bass
+  audioBoost: 100,          // 100 | 150 | 200
   miniProgressBar: true,
   defaultSpeed: 1.0,
   skipIntroSec: 0,
   skipOutroSec: 0,
   autoNext: true,
+  autoNextMode: 'smart',  // smart | seamless | countdown
   rememberProgress: true,
   geekOverlay: false,
   adFilterScope: 'off',     // off | vod | all
   videoBufferMb: 256,
+  autoEnhanceByCategory: false,
+  aspectOverride: 'auto',   // auto | 16:9 | 4:3 | 21:9
+  videoZoom: 0,
+  subFontSize: 42,
+  enhancePreset: 'raw',     // raw | anime_balanced | anime_ultra | cinema_clear | rtx_vsr
+  enhanceDeband: false,
+  enhanceRtxHdr: false,
+  enhanceInterpolation: false,
+  mpvVoMode: 'auto',        // auto | gpu
+  preferDedicatedGpu: true,
+  lsPath: '',
+  lsHotkey: 'Ctrl+Alt+S',
   danmakuEnabled: false,
   danmakuApi: '',
   danmakuFontSize: 20,      // 16 | 20 | 24
@@ -39,7 +54,7 @@ export const DEFAULT_SETTINGS = {
   globalEpgUrl: '',
   historyEnabled: true,
   apiCacheMinutes: 15,
-  imageCacheMb: 256,
+  imageCacheMb: 100,
   downloadConcurrency: 4,   // 2 | 4 | 6
   httpProxy: '',
   navLayout: 'sidebar',     // sidebar
@@ -125,6 +140,9 @@ export const state = {
   searchHistory: [],
   downloads: [],
   apiCache: new Map(),
+  liveChannelCache: {},
+  gpuInfo: null,
+  lsStatus: { found: false, path: '', active: false },
   updateInfo: {
     checked: false,
     checking: false,
@@ -257,14 +275,56 @@ export async function saveSources() {
   notify();
 }
 
-export async function toggleFavorite(item) {
+export async function toggleFavorite(item, silent = false) {
   const key = `${item.sourceId}:${item.id}`;
   const idx = state.favorites.findIndex(f => `${f.sourceId}:${f.id}` === key);
   if (idx >= 0) state.favorites.splice(idx, 1);
-  else state.favorites.unshift({ ...item, savedAt: Date.now() });
+  else {
+    const cleanFav = {
+      ...item,
+      preferredPlaySourceId: item.preferredPlaySourceId || item.playSourceId || item.sourceId,
+      preferredPlaySourceName: item.preferredPlaySourceName || item.playSourceName || '',
+      preferredPlayRemark: item.preferredPlayRemark || item.metaLine || '',
+      savedAt: Date.now()
+    };
+    state.favorites.unshift(cleanFav);
+  }
   await callHost('storage.set', { key: 'favorites', value: JSON.stringify(state.favorites) });
-  notify();
+  if (!silent) notify();
   return idx < 0;
+}
+
+export async function updateFavoritePreferredSource(item, patch) {
+  if (!item) return;
+  const key = `${item.sourceId}:${item.id}`;
+  const idx = state.favorites.findIndex(f => `${f.sourceId}:${f.id}` === key);
+  if (idx < 0) return;
+  state.favorites[idx] = { ...state.favorites[idx], ...patch };
+  await callHost('storage.set', { key: 'favorites', value: JSON.stringify(state.favorites) });
+}
+
+export async function syncSettingsFromPrimarySpace() {
+  if (state.space !== 'second') return { ok: false, message: '仅可在第二空间中使用' };
+  const raw = await callHost('storage.getFromSpace', { space: 'primary', key: 'settings' });
+  if (!raw) return { ok: false, message: '第一空间暂无已保存的设置' };
+  let primaryCfg = {};
+  try { primaryCfg = JSON.parse(raw) || {}; } catch { return { ok: false, message: '第一空间配置解析失败' }; }
+  const EXCLUDED_KEYS = new Set([
+    'sourceFolders',
+    'sourceSortPrefs',
+    'allSourceOrder',
+    'pinnedSourceIds',
+    'blurSourceIds',
+    'homeSourceId',
+    'secondSpacePass',
+    'perShowSkip'
+  ]);
+  const patch = {};
+  for (const [k, v] of Object.entries(primaryCfg)) {
+    if (!EXCLUDED_KEYS.has(k)) patch[k] = v;
+  }
+  await saveSettings(patch);
+  return { ok: true, count: Object.keys(patch).length };
 }
 
 export function isFavorite(item) {
@@ -333,6 +393,13 @@ export async function pushSearchHistory(q) {
 export async function clearSearchHistory() {
   state.searchHistory = [];
   await callHost('storage.set', { key: 'search_history', value: '[]' });
+}
+
+export async function removeSearchHistory(query) {
+  const q = String(query || '').trim();
+  if (!q) return;
+  state.searchHistory = state.searchHistory.filter(x => x !== q);
+  await callHost('storage.set', { key: 'search_history', value: JSON.stringify(state.searchHistory) });
 }
 
 export async function switchSpace(targetSpace) {

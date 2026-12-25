@@ -1,9 +1,9 @@
-import { state, clearRoutes, pushRoute, saveSettings, notify, switchSpace, getSourceSortPref, setSourceSortPref, togglePinSource, isSourcePinned, isSourceAbnormal, sortSourcesList } from '../core/state.js';
-import { getAllHomeSources } from '../core/source-runtime.js';
+import { state, clearRoutes, pushRoute, saveSettings, saveSources, notify, switchSpace, getSourceSortPref, setSourceSortPref, togglePinSource, isSourcePinned, isSourceAbnormal, sortSourcesList } from '../core/state.js';
+import { getAllHomeSources, extractSourceBaseUrl } from '../core/source-runtime.js';
 import { openSourceSheet, openFolderManagerModal, renderSourceIconHtml, renderFolderIconHtml } from '../views/source-sheet.js';
 import { setFavSegment } from '../views/favorites.js';
 import { invalidateDiscoverCache } from '../views/discover.js';
-import { showToast, showConfirmDialog } from '../core/bridge.js';
+import { callHost, showToast, showConfirmDialog } from '../core/bridge.js';
 import { installDownloadedUpdate } from '../core/updater.js';
 import { setActiveSettingsSection } from '../views/settings.js';
 import { escapeHtml } from './poster-card.js';
@@ -52,6 +52,7 @@ export function renderBottomNav() {
     host.querySelectorAll('[data-tab]').forEach(btn => {
       btn.addEventListener('click', () => { state.tab = btn.dataset.tab; clearRoutes(); });
     });
+    window.dispatchEvent(new Event('mht:sidebar-rendered'));
     return;
   }
 
@@ -63,11 +64,11 @@ export function renderBottomNav() {
     ? 'search'
     : (state.tab === 'favorites' ? (state.favSegment || 'favorites') : state.tab);
 
-  const renderSrcBtn = (s) => {
+  const renderSrcBtn = (s, folderId = '') => {
     const pinned = isSourcePinned(s.id);
     const abnormal = isSourceAbnormal(s);
     return `
-      <button class="pc-sb-item ${state.settings.homeSourceId === s.id && activeNav === 'discover' ? 'is-active' : ''}" data-sb-src="${escapeHtml(s.id)}" title="${escapeHtml(s.name)}" style="${abnormal ? 'opacity:0.55;' : ''}">
+      <button class="pc-sb-item ${state.settings.homeSourceId === s.id && activeNav === 'discover' ? 'is-active' : ''}" draggable="true" data-sb-src="${escapeHtml(s.id)}" data-sb-folder="${escapeHtml(folderId)}" title="${escapeHtml(s.name)}" style="${abnormal ? 'opacity:0.55;' : ''}">
         ${renderSourceIconHtml(s, 18)}
         <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(s.name)}</span>
         ${pinned ? `<span style="font-size:10px;opacity:0.85;flex:0 0 auto;" title="固定置顶">📌</span>` : ''}
@@ -83,20 +84,20 @@ export function renderBottomNav() {
     }).filter(Boolean);
     const items = sortSourcesList(rawItems, `fld:${f.id}`, f.sourceIds);
     return `
-      <div class="pc-sb-folder">
+      <div class="pc-sb-folder" data-drop-folder="${escapeHtml(f.id)}">
         <button class="pc-sb-folder-head ${f.collapsed ? 'is-collapsed' : ''}" data-folder-toggle="${escapeHtml(f.id)}" data-folder-ctx="${escapeHtml(f.id)}" title="${escapeHtml(f.name)} (${items.length})">
           ${renderFolderIconHtml(f.icon, 18)}
           <span class="pc-sb-folder-name">${escapeHtml(f.name)}</span>
           <span class="pc-sb-folder-count">${items.length}</span>
           <svg class="pc-sb-folder-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
         </button>
-        ${!f.collapsed && items.length > 0 ? `<div class="pc-sb-folder-items">${items.map(renderSrcBtn).join('')}</div>` : ''}
+        ${!f.collapsed && items.length > 0 ? `<div class="pc-sb-folder-items">${items.map(s => renderSrcBtn(s, f.id)).join('')}</div>` : ''}
       </div>
     `;
   }).join('');
 
   const unassignedSources = sortSourcesList(allSources.filter(s => !assignedIds.has(s.id)), 'all', state.settings.allSourceOrder);
-  const unassignedHtml = unassignedSources.map(renderSrcBtn).join('');
+  const unassignedHtml = unassignedSources.map(s => renderSrcBtn(s, '')).join('');
 
   const navItems = [
     { id: 'discover', label: '发现', icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>` },
@@ -157,7 +158,7 @@ export function renderBottomNav() {
               </button>
             `;
           })() : ''}
-          <button class="pc-sb-section-add" id="sb-manage-folders" title="自定义分类收纳" aria-label="自定义分类收纳">
+          <button class="pc-sb-section-add" id="sb-quick-add-source" title="添加 / 导入内容源" aria-label="添加 / 导入内容源">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           </button>
         </div>
@@ -165,9 +166,13 @@ export function renderBottomNav() {
       <div class="pc-sb-sources-scroll">
         ${foldersHtml}
         ${folders.length > 0 && unassignedSources.length > 0 ? `<div class="pc-sb-divider" style="margin:4px 10px;"></div>` : ''}
-        ${unassignedHtml}
+        <div class="pc-sb-unassigned-zone" data-drop-unassigned="1">
+          ${unassignedHtml}
+          ${folders.length > 0 ? `<div class="pc-sb-drop-out-hint">拖到此处移出分类</div>` : ''}
+        </div>
       </div>
 
+      <div id="sb-audio-dock" class="sb-audio-dock"></div>
       <div class="pc-sb-footer">
         <button class="pc-sb-item" id="sb-all-sources" title="全部内容源">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
@@ -229,7 +234,12 @@ export function renderBottomNav() {
     renderBottomNav();
   });
   host.querySelector('#sb-all-sources')?.addEventListener('click', openSourceSheet);
-  host.querySelector('#sb-manage-folders')?.addEventListener('click', () => openFolderManagerModal());
+  host.querySelector('#sb-quick-add-source')?.addEventListener('click', () => {
+    setActiveSettingsSection('sources', 'import');
+    state.tab = 'settings';
+    clearRoutes();
+    notify();
+  });
   host.querySelector('#sb-toggle-all-folders')?.addEventListener('click', async () => {
     const curFolders = Array.isArray(state.settings.sourceFolders) ? state.settings.sourceFolders : [];
     if (curFolders.length === 0) return;
@@ -281,6 +291,10 @@ export function renderBottomNav() {
       const sid = btn.dataset.sbSrc;
       const curFolders = Array.isArray(state.settings.sourceFolders) ? state.settings.sourceFolders : [];
       const inFolder = curFolders.find(f => (f.sourceIds || []).includes(sid));
+      const allSources = getAllHomeSources();
+      const targetSrc = allSources.find(x => x.id === sid);
+      const customBucket = ['js', 'vod', 'live'].find(t => (state.sources[t] || []).some(s => s.id === sid));
+
       const items = [
         {
           label: isSourcePinned(sid) ? '取消固定置顶' : '📌 固定置顶（全局优先）',
@@ -288,18 +302,7 @@ export function renderBottomNav() {
             const nowPinned = await togglePinSource(sid);
             showToast(nowPinned ? '已固定置顶' : '已取消置顶');
           }
-        },
-        ...curFolders.map(f => ({
-          label: `${inFolder?.id === f.id ? '✓ ' : ''}移至「${f.name}」`,
-          onClick: async () => {
-            const next = curFolders.map(x => {
-              const cleaned = (x.sourceIds || []).filter(id => id !== sid);
-              return x.id === f.id ? { ...x, collapsed: false, sourceIds: [...cleaned, sid] } : { ...x, sourceIds: cleaned };
-            });
-            await saveSettings({ sourceFolders: next });
-            showToast(`已移至「${f.name}」`);
-          }
-        }))
+        }
       ];
       if (inFolder) {
         const curIdx = (inFolder.sourceIds || []).indexOf(sid);
@@ -315,7 +318,22 @@ export function renderBottomNav() {
             }
           });
         }
-        items.push({
+      }
+
+      const folderChildren = curFolders.map(f => ({
+        label: `${inFolder?.id === f.id ? '✓ ' : ''}移至「${f.name}」`,
+        onClick: async () => {
+          const next = curFolders.map(x => {
+            const cleaned = (x.sourceIds || []).filter(id => id !== sid);
+            return x.id === f.id ? { ...x, sourceIds: [...cleaned, sid] } : { ...x, sourceIds: cleaned };
+          });
+          await saveSettings({ sourceFolders: next });
+          showToast(`已移至「${f.name}」`);
+        }
+      }));
+      if (inFolder) {
+        if (folderChildren.length > 0) folderChildren.push({ divider: true });
+        folderChildren.push({
           label: '移出分类（放回未分类）',
           onClick: async () => {
             const next = curFolders.map(x => ({ ...x, sourceIds: (x.sourceIds || []).filter(id => id !== sid) }));
@@ -324,11 +342,187 @@ export function renderBottomNav() {
           }
         });
       }
-      items.push({ label: '+ 新建分类并移入...', onClick: () => openFolderManagerModal('__new__', sid) });
+      if (folderChildren.length > 0) folderChildren.push({ divider: true });
+      folderChildren.push({ label: '+ 新建分类并移入...', onClick: () => openFolderManagerModal('__new__', sid) });
+
+      items.push({ label: '移至分类', children: folderChildren });
+
+      const loginUrl = targetSrc?.group === 'JS' ? extractSourceBaseUrl(targetSrc.data) : '';
+      if (loginUrl) {
+        items.push({
+          label: '网页登录同步 Cookie',
+          onClick: async () => {
+            const res = await callHost('browser.loginWeb', {
+              url: loginUrl,
+              title: targetSrc?.name || '账号登录',
+              proxyUrl: state.settings.httpProxy || undefined
+            });
+            if (res?.ok) {
+              showToast(`已同步 ${res.cookieCount || 0} 条 Cookie`);
+              invalidateDiscoverCache(sid);
+              notify();
+            }
+          }
+        });
+      }
+
       items.push({ label: '管理分类收纳', onClick: () => openFolderManagerModal() });
+
+      if (customBucket) {
+        items.push({ divider: true });
+        items.push({
+          label: '删除源',
+          danger: true,
+          onClick: async () => {
+            const name = targetSrc?.name || sid;
+            const ok = await showConfirmDialog({
+              title: '删除内容源',
+              message: `确定彻底删除「${name}」？此操作不可恢复。`,
+              confirmText: '删除',
+              danger: true
+            });
+            if (!ok) return;
+            state.sources[customBucket] = (state.sources[customBucket] || []).filter(s => s.id !== sid);
+            const nextFolders = curFolders.map(x => ({ ...x, sourceIds: (x.sourceIds || []).filter(id => id !== sid) }));
+            const nextPinned = (state.settings.pinnedSourceIds || []).filter(id => id !== sid);
+            const nextOrder = (state.settings.allSourceOrder || []).filter(id => id !== sid);
+            const patch = { sourceFolders: nextFolders, pinnedSourceIds: nextPinned, allSourceOrder: nextOrder };
+            if (state.settings.homeSourceId === sid) patch.homeSourceId = 'tmdb';
+            await saveSources();
+            await saveSettings(patch);
+            showToast(`已删除「${name}」`);
+          }
+        });
+      }
+
       showSidebarCtxMenu(e.clientX, e.clientY, items);
     });
   });
+
+  // Sidebar drag & drop between folders, unassigned area, and source items
+  let dragSrcId = '';
+  let dragSrcFolder = '';
+  const clearDragMarks = () => {
+    host.querySelectorAll('.is-drag-over, .is-dragging').forEach(el => {
+      el.classList.remove('is-drag-over', 'is-dragging');
+    });
+    host.querySelector('.pc-sidebar')?.classList.remove('is-src-dragging');
+  };
+
+  async function applySidebarDrop(targetFolderId, beforeSrcId = '') {
+    if (!dragSrcId) return;
+    const sid = dragSrcId;
+    const curFolders = Array.isArray(state.settings.sourceFolders) ? state.settings.sourceFolders : [];
+    const targetFolder = targetFolderId ? curFolders.find(f => f.id === targetFolderId) : null;
+
+    if (targetFolder) {
+      const next = curFolders.map(f => {
+        const cleaned = (f.sourceIds || []).filter(id => id !== sid);
+        if (f.id !== targetFolder.id) return { ...f, sourceIds: cleaned };
+        if (beforeSrcId && beforeSrcId !== sid) {
+          const idx = cleaned.indexOf(beforeSrcId);
+          if (idx >= 0) {
+            cleaned.splice(idx, 0, sid);
+            return { ...f, sourceIds: cleaned };
+          }
+        }
+        cleaned.push(sid);
+        return { ...f, sourceIds: cleaned };
+      });
+      await saveSettings({ sourceFolders: next });
+      showToast(dragSrcFolder === targetFolder.id ? '已调整分类内排序' : `已移至「${targetFolder.name}」`);
+    } else {
+      const hadFolder = curFolders.some(f => (f.sourceIds || []).includes(sid));
+      const nextFolders = curFolders.map(f => ({ ...f, sourceIds: (f.sourceIds || []).filter(id => id !== sid) }));
+      const baseOrder = Array.isArray(state.settings.allSourceOrder) && state.settings.allSourceOrder.length > 0
+        ? [...state.settings.allSourceOrder]
+        : getAllHomeSources().map(x => x.id);
+      const cleanedOrder = baseOrder.filter(id => id !== sid);
+      if (beforeSrcId && beforeSrcId !== sid) {
+        const idx = cleanedOrder.indexOf(beforeSrcId);
+        if (idx >= 0) cleanedOrder.splice(idx, 0, sid);
+        else cleanedOrder.push(sid);
+      } else {
+        cleanedOrder.push(sid);
+      }
+      await saveSettings({ sourceFolders: nextFolders, allSourceOrder: cleanedOrder });
+      showToast(hadFolder ? '已移出分类' : '已更新排序');
+    }
+  }
+
+  host.querySelectorAll('[data-sb-src]').forEach(btn => {
+    btn.addEventListener('dragstart', (e) => {
+      dragSrcId = btn.dataset.sbSrc || '';
+      dragSrcFolder = btn.dataset.sbFolder || '';
+      btn.classList.add('is-dragging');
+      if (dragSrcFolder) host.querySelector('.pc-sidebar')?.classList.add('is-src-dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', dragSrcId);
+      }
+    });
+    btn.addEventListener('dragend', () => {
+      dragSrcId = '';
+      dragSrcFolder = '';
+      clearDragMarks();
+    });
+    btn.addEventListener('dragover', (e) => {
+      if (!dragSrcId || btn.dataset.sbSrc === dragSrcId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      btn.classList.add('is-drag-over');
+    });
+    btn.addEventListener('dragleave', () => {
+      btn.classList.remove('is-drag-over');
+    });
+    btn.addEventListener('drop', async (e) => {
+      if (!dragSrcId || btn.dataset.sbSrc === dragSrcId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const tFolder = btn.dataset.sbFolder || '';
+      const beforeId = btn.dataset.sbSrc || '';
+      clearDragMarks();
+      await applySidebarDrop(tFolder, beforeId);
+    });
+  });
+
+  host.querySelectorAll('[data-drop-folder]').forEach(fldEl => {
+    fldEl.addEventListener('dragover', (e) => {
+      if (!dragSrcId) return;
+      e.preventDefault();
+      fldEl.classList.add('is-drag-over');
+    });
+    fldEl.addEventListener('dragleave', (e) => {
+      if (!fldEl.contains(e.relatedTarget)) fldEl.classList.remove('is-drag-over');
+    });
+    fldEl.addEventListener('drop', async (e) => {
+      if (!dragSrcId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const fid = fldEl.dataset.dropFolder || '';
+      clearDragMarks();
+      await applySidebarDrop(fid, '');
+    });
+  });
+
+  const unassignedZone = host.querySelector('[data-drop-unassigned]');
+  if (unassignedZone) {
+    unassignedZone.addEventListener('dragover', (e) => {
+      if (!dragSrcId) return;
+      e.preventDefault();
+      unassignedZone.classList.add('is-drag-over');
+    });
+    unassignedZone.addEventListener('dragleave', (e) => {
+      if (!unassignedZone.contains(e.relatedTarget)) unassignedZone.classList.remove('is-drag-over');
+    });
+    unassignedZone.addEventListener('drop', async (e) => {
+      if (!dragSrcId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      clearDragMarks();
+      await applySidebarDrop('', '');
+    });
+  }
   host.querySelectorAll('[data-sb-nav]').forEach(btn => btn.addEventListener('click', () => {
     const id = btn.dataset.sbNav;
     if (id === 'search') {
@@ -346,6 +540,7 @@ export function renderBottomNav() {
       clearRoutes();
     }
   }));
+  window.dispatchEvent(new Event('mht:sidebar-rendered'));
 }
 
 let lastScrollY = 0;
@@ -364,12 +559,18 @@ export function attachNavScrollAutoHide(scroller) {
 
 function showSidebarCtxMenu(x, y, items) {
   document.getElementById('pc-sb-ctx-menu')?.remove();
+  document.getElementById('pc-sb-ctx-submenu')?.remove();
+
+  const renderMenuList = (list) => list.map((it, idx) => {
+    if (it.divider) return `<div class="pc-sb-ctx-divider"></div>`;
+    const hasSub = Array.isArray(it.children) && it.children.length > 0;
+    return `<button class="pc-sb-ctx-item ${it.danger ? 'is-danger' : ''} ${hasSub ? 'has-sub' : ''}" data-ctx-idx="${idx}"><span>${escapeHtml(it.label)}</span>${hasSub ? '<span class="pc-sb-ctx-arrow">▸</span>' : ''}</button>`;
+  }).join('');
+
   const menu = document.createElement('div');
   menu.id = 'pc-sb-ctx-menu';
   menu.className = 'pc-sb-ctx-menu';
-  menu.innerHTML = items.map((it, idx) => `
-    <button class="pc-sb-ctx-item ${it.danger ? 'is-danger' : ''}" data-ctx-idx="${idx}">${escapeHtml(it.label)}</button>
-  `).join('');
+  menu.innerHTML = renderMenuList(items);
   document.body.appendChild(menu);
 
   const rect = menu.getBoundingClientRect();
@@ -378,23 +579,73 @@ function showSidebarCtxMenu(x, y, items) {
   menu.style.left = Math.max(8, left) + 'px';
   menu.style.top = Math.max(8, top) + 'px';
 
+  let submenu = null;
+  let closeSubTimer = null;
+  const closeSub = () => {
+    clearTimeout(closeSubTimer);
+    if (submenu) { submenu.remove(); submenu = null; }
+  };
   const close = () => {
+    closeSub();
     menu.remove();
     document.removeEventListener('mousedown', onDown);
     document.removeEventListener('keydown', onKey);
   };
-  const onDown = (ev) => { if (!menu.contains(ev.target)) close(); };
+  const onDown = (ev) => {
+    if (!menu.contains(ev.target) && (!submenu || !submenu.contains(ev.target))) close();
+  };
   const onKey = (ev) => { if (ev.key === 'Escape') close(); };
   setTimeout(() => {
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
   }, 0);
 
-  menu.querySelectorAll('[data-ctx-idx]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const it = items[Number(btn.dataset.ctxIdx)];
-      close();
-      if (it?.onClick) await it.onClick();
+  const openSubmenu = (anchorBtn, children) => {
+    closeSub();
+    submenu = document.createElement('div');
+    submenu.id = 'pc-sb-ctx-submenu';
+    submenu.className = 'pc-sb-ctx-menu pc-sb-ctx-submenu';
+    submenu.innerHTML = renderMenuList(children);
+    document.body.appendChild(submenu);
+    const aRect = anchorBtn.getBoundingClientRect();
+    const sRect = submenu.getBoundingClientRect();
+    const subLeft = (aRect.right + sRect.width + 10 <= window.innerWidth)
+      ? aRect.right + 4
+      : Math.max(8, aRect.left - sRect.width - 4);
+    const subTop = Math.min(aRect.top, window.innerHeight - sRect.height - 10);
+    submenu.style.left = subLeft + 'px';
+    submenu.style.top = Math.max(8, subTop) + 'px';
+    submenu.addEventListener('mouseenter', () => clearTimeout(closeSubTimer));
+    submenu.addEventListener('mouseleave', () => { closeSubTimer = setTimeout(closeSub, 180); });
+    submenu.querySelectorAll('[data-ctx-idx]').forEach(sbtn => {
+      sbtn.addEventListener('click', async () => {
+        const subIt = children[Number(sbtn.dataset.ctxIdx)];
+        close();
+        if (subIt?.onClick) await subIt.onClick();
+      });
     });
+  };
+
+  menu.querySelectorAll('[data-ctx-idx]').forEach(btn => {
+    const it = items[Number(btn.dataset.ctxIdx)];
+    if (Array.isArray(it?.children) && it.children.length > 0) {
+      btn.addEventListener('mouseenter', () => {
+        clearTimeout(closeSubTimer);
+        openSubmenu(btn, it.children);
+      });
+      btn.addEventListener('mouseleave', () => {
+        closeSubTimer = setTimeout(closeSub, 180);
+      });
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openSubmenu(btn, it.children);
+      });
+    } else {
+      btn.addEventListener('mouseenter', () => closeSub());
+      btn.addEventListener('click', async () => {
+        close();
+        if (it?.onClick) await it.onClick();
+      });
+    }
   });
 }

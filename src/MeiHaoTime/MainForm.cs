@@ -17,15 +17,45 @@ public sealed class MainForm : Form
     private bool _lastMaximized;
     private FormWindowState _preFsWindowState = FormWindowState.Normal;
     private Rectangle _preFsBounds;
-    private int _preFsStyle;
+    private Rectangle _lastNormalBounds;
+    private bool _drawerExpanded;
+    private FormWindowState _prePipWindowState = FormWindowState.Normal;
+    private Rectangle _prePipBounds;
+    private Size _prePipMinSize;
 
     public bool IsFullscreen { get; private set; }
+    public bool IsMiniPip { get; private set; }
+    public bool IsDrawerExpanded => _drawerExpanded;
+    internal bool InFullscreenTransition { get; private set; }
 
-    private const int GWL_STYLE = -16;
-    private const int WS_CAPTION = 0x00C00000;
-    private const int WS_THICKFRAME = 0x00040000;
+    private sealed class NoErasePanel : Panel
+    {
+        public NoErasePanel()
+        {
+            SetStyle(ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint, true);
+        }
+        protected override void OnPaintBackground(PaintEventArgs e) { }
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; } // WM_ERASEBKGND
+            base.WndProc(ref m);
+        }
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.Style |= 0x02000000; // WS_CLIPCHILDREN
+            return cp;
+        }
+    }
+
     private static readonly IntPtr HWND_TOP = IntPtr.Zero;
+    private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_FRAMECHANGED = 0x0020;
+    private const uint SWP_NOCOPYBITS = 0x0100;
     private const uint SWP_NOOWNERZORDER = 0x0200;
     private const uint SWP_SHOWWINDOW = 0x0040;
 
@@ -41,6 +71,7 @@ public sealed class MainForm : Form
     private const int HTBOTTOMLEFT = 16;
     private const int HTBOTTOMRIGHT = 17;
 
+    private const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWA_BORDER_COLOR = 34;
@@ -79,13 +110,16 @@ public sealed class MainForm : Form
     private static extern bool IsZoomed(IntPtr hWnd);
 
     [DllImport("user32.dll")]
-    private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
-
-    [DllImport("user32.dll")]
-    private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
-
-    [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr BeginDeferWindowPos(int nNumWindows);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DeferWindowPos(IntPtr hWinPosInfo, IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern bool EndDeferWindowPos(IntPtr hWinPosInfo);
 
     private string WindowStateFile => Path.Combine(_paths.DataRoot, "window.json");
 
@@ -112,12 +146,23 @@ public sealed class MainForm : Form
                 _lastMaximized = isMax;
                 _bridge?.SendEvent("window.stateChanged", new { maximized = isMax });
             }
+            if (!IsFullscreen && !IsMiniPip && !InFullscreenTransition && WindowState == FormWindowState.Normal)
+            {
+                var wa = Screen.FromHandle(Handle).WorkingArea;
+                if (Width >= MinimumSize.Width && Height >= MinimumSize.Height
+                    && (Width < (int)(wa.Width * 0.96) || Height < (int)(wa.Height * 0.96)))
+                {
+                    _lastNormalBounds = Bounds;
+                }
+            }
         };
 
         ApplyInitialBounds();
         _lastMaximized = WindowState == FormWindowState.Maximized;
+        if (WindowState == FormWindowState.Normal)
+            _lastNormalBounds = Bounds;
 
-        _mpvPanel = new Panel
+        _mpvPanel = new NoErasePanel
         {
             Dock = DockStyle.Fill,
             BackColor = Color.Black,
@@ -261,62 +306,244 @@ public sealed class MainForm : Form
         };
     }
 
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        if (_mpvPanel != null && _mpvPanel.Visible) return;
+        base.OnPaintBackground(e);
+    }
+
+    private void SetDwmTransitionsDisabled(bool disable)
+    {
+        try
+        {
+            int val = disable ? 1 : 0;
+            DwmSetWindowAttribute(Handle, DWMWA_TRANSITIONS_FORCEDISABLED, ref val, sizeof(int));
+        }
+        catch { }
+    }
+
+    internal void SetMpvPlaybackActive(bool active)
+    {
+        BackColor = active ? Color.Black : Color.FromArgb(14, 16, 21);
+    }
+
+    public bool SetDrawerExpanded(bool open)
+    {
+        _drawerExpanded = false;
+        if (_mpvPanel.Dock != DockStyle.Fill)
+            _mpvPanel.Dock = DockStyle.Fill;
+        return false;
+    }
+
+    public bool SetMiniPip(bool enable)
+    {
+        if (enable == IsMiniPip) return IsMiniPip;
+        if (enable)
+        {
+            if (IsFullscreen) SetFullscreen(false);
+            if (_drawerExpanded) SetDrawerExpanded(false);
+            _prePipWindowState = WindowState;
+            _prePipBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            _prePipMinSize = MinimumSize;
+            IsMiniPip = true;
+            MinimumSize = new Size(360, 202);
+            if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
+            TopMost = true;
+            var wa = Screen.FromControl(this).WorkingArea;
+            int pipW = Math.Min(540, Math.Max(360, wa.Width / 3));
+            int pipH = (int)Math.Round(pipW * 9.0 / 16.0);
+            int left = wa.Right - pipW - 20;
+            int top = wa.Bottom - pipH - 20;
+            SetWindowPos(Handle, HWND_TOP, left, top, pipW, pipH, SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        }
+        else
+        {
+            IsMiniPip = false;
+            TopMost = false;
+            MinimumSize = _prePipMinSize;
+            if (_prePipWindowState == FormWindowState.Maximized)
+            {
+                WindowState = FormWindowState.Maximized;
+            }
+            else
+            {
+                if (WindowState == FormWindowState.Maximized) WindowState = FormWindowState.Normal;
+                if (_prePipBounds.Width >= MinimumSize.Width && _prePipBounds.Height >= MinimumSize.Height)
+                    SetWindowPos(Handle, HWND_TOP, _prePipBounds.Left, _prePipBounds.Top, _prePipBounds.Width, _prePipBounds.Height, SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+            }
+        }
+        return IsMiniPip;
+    }
+
+    private Rectangle GetCleanNormalBounds()
+    {
+        var screen = Screen.FromControl(this);
+        var (defW, defH, wa) = GetDefaultBounds(screen);
+        if (_lastNormalBounds.Width >= MinimumSize.Width && _lastNormalBounds.Height >= MinimumSize.Height
+            && (_lastNormalBounds.Width < (int)(wa.Width * 0.96) || _lastNormalBounds.Height < (int)(wa.Height * 0.96)))
+        {
+            int x = Math.Clamp(_lastNormalBounds.X, wa.Left, Math.Max(wa.Left, wa.Right - _lastNormalBounds.Width));
+            int y = Math.Clamp(_lastNormalBounds.Y, wa.Top, Math.Max(wa.Top, wa.Bottom - _lastNormalBounds.Height));
+            return new Rectangle(x, y, _lastNormalBounds.Width, _lastNormalBounds.Height);
+        }
+        int left = wa.Left + Math.Max(0, (wa.Width - defW) / 2);
+        int top = wa.Top + Math.Max(0, (wa.Height - defH) / 2);
+        return new Rectangle(left, top, defW, defH);
+    }
+
+    public bool ToggleMaximizeOrRestore()
+    {
+        if (IsMiniPip)
+        {
+            SetMiniPip(false);
+            return WindowState == FormWindowState.Maximized;
+        }
+        if (IsFullscreen)
+        {
+            SetFullscreen(false);
+            if (WindowState == FormWindowState.Maximized)
+                WindowState = FormWindowState.Normal;
+            var clean = GetCleanNormalBounds();
+            SetWindowPos(Handle, HWND_TOP, clean.Left, clean.Top, clean.Width, clean.Height, SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+            return false;
+        }
+        if (WindowState == FormWindowState.Maximized)
+        {
+            WindowState = FormWindowState.Normal;
+            var clean = GetCleanNormalBounds();
+            SetWindowPos(Handle, HWND_TOP, clean.Left, clean.Top, clean.Width, clean.Height, SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+            return false;
+        }
+
+        var wa = Screen.FromHandle(Handle).WorkingArea;
+        if (Width >= MinimumSize.Width && Height >= MinimumSize.Height
+            && (Width < (int)(wa.Width * 0.96) || Height < (int)(wa.Height * 0.96)))
+        {
+            _lastNormalBounds = Bounds;
+        }
+        try
+        {
+            int corner = DWMWCP_ROUND;
+            DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+        }
+        catch { }
+        WindowState = FormWindowState.Maximized;
+        return true;
+    }
+
     public bool ToggleFullscreen() => SetFullscreen(!IsFullscreen);
 
     public bool SetFullscreen(bool enable)
     {
         if (enable == IsFullscreen) return IsFullscreen;
+        if (enable && _drawerExpanded) SetDrawerExpanded(false);
+        if (enable && IsMiniPip) SetMiniPip(false);
 
-        if (enable)
+        InFullscreenTransition = true;
+        SetDwmTransitionsDisabled(true);
+        SuspendLayout();
+        _bridge?.BeginFullscreenOverlayTransition();
+        try
         {
-            _preFsWindowState = WindowState;
-            _preFsBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
-            _preFsStyle = GetWindowLong(Handle, GWL_STYLE);
-
-            IsFullscreen = true;
-            if (WindowState == FormWindowState.Maximized)
-                WindowState = FormWindowState.Normal;
-
-            try
+            var screen = Screen.FromHandle(Handle);
+            if (enable)
             {
-                int corner = DWMWCP_DONOTROUND;
-                DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
-            }
-            catch { }
+                _preFsWindowState = WindowState;
+                _preFsBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                IsFullscreen = true;
+                if (WindowState == FormWindowState.Maximized)
+                    WindowState = FormWindowState.Normal;
+                try
+                {
+                    int corner = DWMWCP_DONOTROUND;
+                    DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+                }
+                catch { }
 
-            if (_preFsStyle != 0)
-                SetWindowLong(Handle, GWL_STYLE, _preFsStyle & ~(WS_CAPTION | WS_THICKFRAME));
-
-            var sb = Screen.FromHandle(Handle).Bounds;
-            SetWindowPos(Handle, HWND_TOP, sb.Left, sb.Top, sb.Width, sb.Height, SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
-            _bridge?.SendEvent("window.stateChanged", new { maximized = false, fullscreen = true });
-        }
-        else
-        {
-            IsFullscreen = false;
-            if (_preFsStyle != 0)
-                SetWindowLong(Handle, GWL_STYLE, _preFsStyle);
-
-            try
-            {
-                int corner = DWMWCP_ROUND;
-                DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
-            }
-            catch { }
-
-            if (_preFsWindowState == FormWindowState.Maximized)
-            {
-                SetWindowPos(Handle, HWND_TOP, _preFsBounds.Left, _preFsBounds.Top, _preFsBounds.Width, _preFsBounds.Height, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
-                WindowState = FormWindowState.Maximized;
+                var targetBounds = screen.Bounds;
+                var ovHwnd = _bridge?.GetOverlayHandleForSync() ?? IntPtr.Zero;
+                bool deferredOk = false;
+                if (ovHwnd != IntPtr.Zero)
+                {
+                    var hdwp = BeginDeferWindowPos(2);
+                    if (hdwp != IntPtr.Zero)
+                    {
+                        hdwp = DeferWindowPos(hdwp, Handle, HWND_TOP, targetBounds.Left, targetBounds.Top, targetBounds.Width, targetBounds.Height, SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+                        if (hdwp != IntPtr.Zero)
+                            hdwp = DeferWindowPos(hdwp, ovHwnd, HWND_TOP, targetBounds.Left, targetBounds.Top, targetBounds.Width, targetBounds.Height, SWP_NOACTIVATE);
+                        if (hdwp != IntPtr.Zero)
+                            deferredOk = EndDeferWindowPos(hdwp);
+                    }
+                }
+                if (!deferredOk)
+                {
+                    SetWindowPos(Handle, HWND_TOP, targetBounds.Left, targetBounds.Top, targetBounds.Width, targetBounds.Height, SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+                }
+                else
+                {
+                    _bridge?.MarkOverlaySyncedBounds(targetBounds);
+                }
             }
             else
             {
-                SetWindowPos(Handle, HWND_TOP, _preFsBounds.Left, _preFsBounds.Top, _preFsBounds.Width, _preFsBounds.Height, SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+                IsFullscreen = false;
+                try
+                {
+                    int corner = DWMWCP_ROUND;
+                    DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+                }
+                catch { }
+
+                if (_preFsWindowState == FormWindowState.Maximized)
+                {
+                    WindowState = FormWindowState.Maximized;
+                }
+                else
+                {
+                    var wa = screen.WorkingArea;
+                    var targetBounds = (_preFsBounds.Width >= MinimumSize.Width && _preFsBounds.Height >= MinimumSize.Height
+                        && (_preFsBounds.Width < (int)(wa.Width * 0.96) || _preFsBounds.Height < (int)(wa.Height * 0.96)))
+                        ? _preFsBounds
+                        : GetCleanNormalBounds();
+                    var ovHwnd = _bridge?.GetOverlayHandleForSync() ?? IntPtr.Zero;
+                    bool deferredOk = false;
+                    if (ovHwnd != IntPtr.Zero)
+                    {
+                        var hdwp = BeginDeferWindowPos(2);
+                        if (hdwp != IntPtr.Zero)
+                        {
+                            hdwp = DeferWindowPos(hdwp, Handle, HWND_TOP, targetBounds.Left, targetBounds.Top, targetBounds.Width, targetBounds.Height, SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+                            if (hdwp != IntPtr.Zero)
+                                hdwp = DeferWindowPos(hdwp, ovHwnd, HWND_TOP, targetBounds.Left, targetBounds.Top, targetBounds.Width, targetBounds.Height, SWP_NOACTIVATE);
+                            if (hdwp != IntPtr.Zero)
+                                deferredOk = EndDeferWindowPos(hdwp);
+                        }
+                    }
+                    if (!deferredOk)
+                    {
+                        SetWindowPos(Handle, HWND_TOP, targetBounds.Left, targetBounds.Top, targetBounds.Width, targetBounds.Height, SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+                    }
+                    else
+                    {
+                        _bridge?.MarkOverlaySyncedBounds(targetBounds);
+                    }
+                }
             }
-
-            _bridge?.SendEvent("window.stateChanged", new { maximized = WindowState == FormWindowState.Maximized, fullscreen = false });
         }
-
+        finally
+        {
+            ResumeLayout(true);
+            InFullscreenTransition = false;
+            _bridge?.SyncMpvOverlay();
+            _bridge?.EndFullscreenOverlayTransition();
+            SetDwmTransitionsDisabled(false);
+            _bridge?.SendEvent("window.stateChanged", new
+            {
+                maximized = !IsFullscreen && WindowState == FormWindowState.Maximized,
+                fullscreen = IsFullscreen,
+                topMost = IsMiniPip
+            });
+        }
         return IsFullscreen;
     }
 
@@ -326,7 +553,7 @@ public sealed class MainForm : Form
         {
             var b = IsFullscreen
                 ? _preFsBounds
-                : (WindowState == FormWindowState.Normal ? Bounds : RestoreBounds);
+                : (IsMiniPip ? _prePipBounds : (WindowState == FormWindowState.Normal ? Bounds : RestoreBounds));
             string mode = "auto";
             int customW = b.Width;
             int customH = b.Height;
@@ -369,9 +596,32 @@ public sealed class MainForm : Form
         catch { }
     }
 
+    private int ReadImageCacheLimitMb()
+    {
+        try
+        {
+            var dir = _paths.GetSpaceDir("primary");
+            if (Directory.Exists(dir))
+            {
+                foreach (var f in Directory.GetFiles(dir, "settings_*.json"))
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(f));
+                    if (doc.RootElement.TryGetProperty("imageCacheMb", out var el) && el.TryGetInt32(out var mb))
+                        return Math.Clamp(mb, 50, 500);
+                }
+            }
+        }
+        catch { }
+        return 100;
+    }
+
     private async Task InitWebViewAsync()
     {
-        var opts = new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required");
+        int cacheMb = ReadImageCacheLimitMb();
+        long cacheBytes = (long)cacheMb * 1024L * 1024L;
+        long mediaBytes = (long)Math.Min(32, Math.Max(16, cacheMb / 3)) * 1024L * 1024L;
+        var opts = new CoreWebView2EnvironmentOptions(
+            $"--autoplay-policy=no-user-gesture-required --disk-cache-size={cacheBytes} --media-cache-size={mediaBytes}");
         var env = await CoreWebView2Environment.CreateAsync(null, _paths.WebViewUserData, opts);
         await _webView.EnsureCoreWebView2Async(env);
 
@@ -380,8 +630,26 @@ public sealed class MainForm : Form
         settings.AreDefaultContextMenusEnabled = true;
         settings.IsZoomControlEnabled = false;
         settings.IsNonClientRegionSupportEnabled = true;
+#if !DEBUG
+        settings.AreDevToolsEnabled = false;
+#endif
 
         _webView.CoreWebView2.WebMessageReceived += _bridge.OnWebMessageReceived;
+        _webView.CoreWebView2.ContextMenuRequested += (_, args) =>
+        {
+            var tgt = args.ContextMenuTarget;
+            if (!tgt.IsEditable && !tgt.HasSelection)
+            {
+                args.Handled = true;
+                return;
+            }
+            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "cut", "copy", "paste", "selectAll" };
+            for (int i = args.MenuItems.Count - 1; i >= 0; i--)
+            {
+                if (!allowed.Contains(args.MenuItems[i].Name))
+                    args.MenuItems.RemoveAt(i);
+            }
+        };
         _webView.CoreWebView2.NewWindowRequested += (_, e) =>
         {
             e.Handled = true;

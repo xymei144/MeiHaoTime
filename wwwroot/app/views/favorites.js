@@ -1,24 +1,188 @@
 import { state, pushRoute, toggleFavorite } from '../core/state.js';
-import { callHost, showToast, showConfirmDialog } from '../core/bridge.js';
+import { callHost, onHostEvent, showToast, showConfirmDialog } from '../core/bridge.js';
 import { renderPosterCard, escapeHtml, escapeAttr } from '../components/poster-card.js';
 import { attachNavScrollAutoHide } from '../components/bottom-nav.js';
 
-let favFilter = 'all'; // all | live
+let favFilter = 'video'; // video | live | audio
 let favQuery = '';
 let dlFilter = 'all';  // all | downloading | completed | stopped
 let favSort = 'recent'; // recent | title
 let batchMode = false;
 let moreMenuOpen = false;
 const selectedKeys = new Set();
+const expandedSeries = new Set();
+const collapsedByUser = new Set();
+let dlCache = [];
+let dlEventBound = false;
+let dlRootRef = null;
+let dlRerenderTimer = null;
+
+function fmtBytes(bytes) {
+  const b = Number(bytes || 0);
+  if (b <= 0) return '0 MB';
+  if (b >= 1073741824) return `${(b / 1073741824).toFixed(2)} GB`;
+  if (b >= 1048576) return `${(b / 1048576).toFixed(1)} MB`;
+  if (b >= 1024) return `${Math.round(b / 1024)} KB`;
+  return `${b} B`;
+}
+
+function fmtSpeed(bps) {
+  const b = Number(bps || 0);
+  if (b <= 0) return '';
+  if (b >= 1048576) return `${(b / 1048576).toFixed(1)} MB/s`;
+  return `${Math.max(1, Math.round(b / 1024))} KB/s`;
+}
+
+function getSeriesKey(d) {
+  if (d.seriesTitle) return d.seriesTitle;
+  const t = String(d.title || '');
+  const idx = t.lastIndexOf('_');
+  return idx > 0 ? t.slice(0, idx) : t;
+}
+
+function getEpisodeName(d, seriesKey) {
+  if (d.episodeTitle) return d.episodeTitle;
+  const t = String(d.title || '');
+  if (seriesKey && t.startsWith(`${seriesKey}_`)) return t.slice(seriesKey.length + 1);
+  return t;
+}
+
+function getDownloadPct(d) {
+  if (d.status === 'completed') return 100;
+  if (d.totalSegments > 0) return Math.min(99, Math.round((d.doneSegments / d.totalSegments) * 100));
+  if (d.totalBytes > 0) return Math.min(99, Math.round((d.receivedBytes / d.totalBytes) * 100));
+  return 0;
+}
+
+function getDownloadStatusText(d) {
+  const pct = getDownloadPct(d);
+  if (d.status === 'completed') return '已完成';
+  if (d.status === 'queued') return '排队中';
+  if (d.status === 'downloading') {
+    const segPart = d.totalSegments > 0 ? ` (${d.doneSegments}/${d.totalSegments})` : '';
+    return `下载中 ${pct}%${segPart}`;
+  }
+  if (d.status === 'paused') return '已暂停';
+  if (d.status === 'cancelled') return '已取消';
+  return '下载失败';
+}
+
+function updateDownloadSummaryDom() {
+  if (!dlRootRef) return;
+  const activeCount = dlCache.filter(x => x.status === 'downloading' || x.status === 'queued').length;
+  const totalSpeed = dlCache.reduce((s, x) => s + (x.status === 'downloading' ? (x.speedBytesPerSec || 0) : 0), 0);
+  const totalBytes = dlCache.reduce((s, x) => s + (x.receivedBytes || 0), 0);
+  const sumEl = dlRootRef.querySelector('#dl-summary-text');
+  if (sumEl) {
+    const speedTxt = totalSpeed > 0 ? ` · 实时 ${fmtSpeed(totalSpeed)}` : '';
+    sumEl.textContent = `共 ${dlCache.length} 个任务 · 进行中 ${activeCount} 个${speedTxt} · 已占用 ${fmtBytes(totalBytes)}`;
+  }
+}
+
+function patchDownloadItemDom(item) {
+  if (!dlRootRef) return;
+  const row = dlRootRef.querySelector(`[data-dl-id="${CSS.escape(item.id)}"]`);
+  if (!row) return;
+  const pct = getDownloadPct(item);
+  const bar = row.querySelector('.dl-progress-fill');
+  if (bar) bar.style.width = `${pct}%`;
+  const sub = row.querySelector('.dl-row-meta');
+  if (sub) {
+    const sp = item.status === 'downloading' ? fmtSpeed(item.speedBytesPerSec) : '';
+    sub.textContent = `${getDownloadStatusText(item)} · ${fmtBytes(item.receivedBytes)}${sp ? ' · ' + sp : ''}${item.error ? ' · ' + item.error : ''}`;
+  }
+  updateDownloadSummaryDom();
+}
+
+function ensureDownloadProgressListener() {
+  if (dlEventBound) return;
+  dlEventBound = true;
+  onHostEvent('download.progress', (item) => {
+    if (!item?.id) return;
+    const idx = dlCache.findIndex(x => x.id === item.id);
+    const prevStatus = idx >= 0 ? dlCache[idx].status : null;
+    if (idx >= 0) dlCache[idx] = item;
+    else dlCache.unshift(item);
+
+    if (state.favSegment !== 'downloads' || !dlRootRef?.querySelector('#dl-page-anchor')) return;
+    if (prevStatus === item.status && prevStatus !== null) {
+      patchDownloadItemDom(item);
+      return;
+    }
+    clearTimeout(dlRerenderTimer);
+    dlRerenderTimer = setTimeout(() => {
+      if (state.favSegment === 'downloads' && dlRootRef?.querySelector('#dl-page-anchor')) {
+        renderFavorites(dlRootRef);
+      }
+    }, 260);
+  });
+}
 
 export function setFavSegment(seg) {
   state.favSegment = seg || 'favorites';
-  favFilter = 'all';
+  favFilter = 'video';
   favQuery = '';
   dlFilter = 'all';
   batchMode = false;
   moreMenuOpen = false;
   selectedKeys.clear();
+}
+
+function isAudioMedia(x) {
+  return Boolean(x?.isAudio || x?.mediaType === 'audio' || x?.sourceId === 'builtin_podcasts' || x?.sourceId === 'builtin_radio');
+}
+
+function isLiveMedia(x) {
+  return Boolean((x?.isLive || x?.mediaType === 'live') && !isAudioMedia(x));
+}
+
+function isVideoMedia(x) {
+  return !isLiveMedia(x) && !isAudioMedia(x);
+}
+
+function buildFavThumbHtml(item) {
+  const isAudio = isAudioMedia(item);
+  const isLive = isLiveMedia(item);
+  const isYspLive = isLive && (/yangshipin\.cn/i.test(item.poster || '') || String(item.sourceId || '').includes('yangshipin') || ['CCTV', '卫视'].includes(item.subtitle));
+  if (isYspLive) {
+    const rawTitle = String(item.title || '').trim();
+    const cctvMatch = rawTitle.match(/^(CCTV[-+]?\d+\+?)\s*(.*)$/i);
+    if (cctvMatch) {
+      return `
+        <div class="img-fallback-box" style="display:flex;background:radial-gradient(circle at 25% 20%, rgba(220,38,38,0.34), rgba(16,18,26,0.98) 72%);flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:12px;text-align:center;">
+          <span style="font-size:20px;font-weight:900;color:#fff;letter-spacing:0.04em;line-height:1.1;">${escapeHtml(cctvMatch[1].toUpperCase())}</span>
+          ${cctvMatch[2] ? `<span style="font-size:12px;font-weight:600;color:rgba(255,255,255,0.78);">${escapeHtml(cctvMatch[2])}</span>` : ''}
+        </div>
+      `;
+    }
+    return `
+      <div class="img-fallback-box" style="display:flex;background:radial-gradient(circle at 28% 22%, rgba(59,130,246,0.32), rgba(16,18,26,0.98) 74%);flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:14px;text-align:center;">
+        <span style="font-size:16px;font-weight:800;color:#f8fafc;line-height:1.3;">${escapeHtml(rawTitle)}</span>
+      </div>
+    `;
+  }
+  const fallbackThumb = isLive
+    ? `
+      <div class="img-fallback-box" style="display:${item.poster ? 'none' : 'flex'};background:radial-gradient(circle at 30% 25%, rgba(225,72,66,0.26), rgba(20,24,34,0.96) 72%);flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px;text-align:center;">
+        <span style="padding:2px 7px;border-radius:6px;background:rgba(225,72,66,0.88);color:#fff;font-size:10px;font-weight:700;letter-spacing:0.06em;">LIVE</span>
+        <span style="font-size:14px;font-weight:700;color:#f5f7fb;line-height:1.35;">${escapeHtml(item.title)}</span>
+      </div>
+    `
+    : `
+      <div class="img-fallback-box" style="display:${item.poster ? 'none' : 'flex'};">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" style="opacity:.46;">
+          ${isAudio
+            ? '<circle cx="12" cy="12" r="2"/><path d="M8.5 8.5a5 5 0 0 0 0 7"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/>'
+            : '<rect x="3" y="4" width="18" height="16" rx="3"/><polygon points="10 9 16 12 10 15" fill="currentColor" stroke="none"/>'}
+        </svg>
+        <span>${escapeHtml(item.title)}</span>
+      </div>
+    `;
+  const imgStyle = isLive ? 'style="object-fit:contain;padding:14px 16px;background:radial-gradient(circle at 50% 42%, rgba(255,255,255,0.10), rgba(17,20,29,0.96));"' : '';
+  return `
+    ${item.poster ? `<img src="${escapeAttr(item.poster)}" data-orig-src="${escapeAttr(item.poster)}" ${imgStyle} referrerpolicy="no-referrer" alt="" loading="lazy" onerror="window.__mhtImgError && window.__mhtImgError(this)" />` : ''}
+    ${fallbackThumb}
+  `;
 }
 
 function itemKey(item) {
@@ -65,12 +229,17 @@ export async function renderFavorites(root) {
 
   let downloads = [];
   if (seg === 'downloads') {
+    dlRootRef = root;
+    ensureDownloadProgressListener();
     try { downloads = (await callHost('downloads.list')) || []; } catch { }
+    dlCache = downloads;
   }
 
   const filterList = (arr) => {
     let out = arr;
-    if (favFilter === 'live') out = out.filter(x => x.isLive || x.mediaType === 'live');
+    if (favFilter === 'video') out = out.filter(isVideoMedia);
+    else if (favFilter === 'live') out = out.filter(isLiveMedia);
+    else if (favFilter === 'audio') out = out.filter(isAudioMedia);
     const q = favQuery.trim().toLowerCase();
     if (q) {
       out = out.filter(x =>
@@ -93,9 +262,9 @@ export async function renderFavorites(root) {
   const dlFiltered = seg === 'downloads'
     ? downloads.filter(d => {
         if (dlFilter === 'all') return true;
-        if (dlFilter === 'downloading') return d.status === 'downloading';
+        if (dlFilter === 'downloading') return d.status === 'downloading' || d.status === 'queued';
         if (dlFilter === 'completed') return d.status === 'completed';
-        return d.status === 'paused' || d.status === 'failed';
+        return d.status === 'paused' || d.status === 'failed' || d.status === 'cancelled';
       })
     : [];
 
@@ -104,10 +273,14 @@ export async function renderFavorites(root) {
   let filterBar = '';
   if (seg === 'favorites' || seg === 'history') {
     const all = seg === 'favorites' ? state.favorites : state.history;
+    const videoCnt = all.filter(isVideoMedia).length;
+    const liveCnt = all.filter(isLiveMedia).length;
+    const audioCnt = all.filter(isAudioMedia).length;
     const chips = [
-      ['all', '全部', all.length],
-      ['live', '直播', all.filter(x => x.isLive || x.mediaType === 'live').length]
+      ['video', '影视', videoCnt],
+      ['live', '直播', liveCnt]
     ];
+    if (audioCnt > 0 || favFilter === 'audio') chips.push(['audio', '音频', audioCnt]);
     filterBar = `
       <div style="display:flex;gap:10px;margin-bottom:16px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -120,20 +293,35 @@ export async function renderFavorites(root) {
       </div>
     `;
   } else if (seg === 'downloads') {
+    const activeCnt = downloads.filter(d => d.status === 'downloading' || d.status === 'queued').length;
+    const failedCnt = downloads.filter(d => d.status === 'failed' || d.status === 'cancelled').length;
+    const stoppedCnt = downloads.filter(d => d.status === 'paused' || d.status === 'failed' || d.status === 'cancelled').length;
+    const totalSpeed = downloads.reduce((s, d) => s + (d.status === 'downloading' ? (d.speedBytesPerSec || 0) : 0), 0);
+    const totalBytes = downloads.reduce((s, d) => s + (d.receivedBytes || 0), 0);
     const chips = [
       ['all', '全部', downloads.length],
-      ['downloading', '下载中', downloads.filter(d => d.status === 'downloading').length],
+      ['downloading', '进行中', activeCnt],
       ['completed', '已完成', downloads.filter(d => d.status === 'completed').length],
-      ['stopped', '暂停/失败', downloads.filter(d => d.status === 'paused' || d.status === 'failed').length]
+      ['stopped', '暂停/失败', stoppedCnt]
     ];
+    const speedTxt = totalSpeed > 0 ? ` · 实时 ${fmtSpeed(totalSpeed)}` : '';
     filterBar = `
-      <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          ${chips.map(([k, l, c]) => `<button class="chip-btn ${dlFilter === k ? 'is-active' : ''}" data-dl-flt="${k}" style="height:30px;font-size:12px;">${l} (${c})</button>`).join('')}
+      <div id="dl-page-anchor" class="dl-toolbar">
+        <div class="dl-toolbar-row">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${chips.map(([k, l, c]) => `<button class="chip-btn ${dlFilter === k ? 'is-active' : ''}" data-dl-flt="${k}" style="height:30px;font-size:12px;">${l} (${c})</button>`).join('')}
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn-tonal-pill" id="dl-resume-all" style="height:30px;font-size:12px;">全部开始</button>
+            <button class="btn-tonal-pill" id="dl-pause-all" style="height:30px;font-size:12px;">全部暂停</button>
+            ${failedCnt > 0 ? `<button class="btn-tonal-pill" id="dl-retry-failed" style="height:30px;font-size:12px;color:var(--accent-primary);">重试失败 (${failedCnt})</button>` : ''}
+            <button class="btn-tonal-pill" id="dl-clear-done" style="height:30px;font-size:12px;">清理已完成</button>
+            <button class="btn-tonal-pill" id="dl-scan" style="height:30px;font-size:12px;">找回本地</button>
+            <button class="btn-tonal-pill" id="dl-open-dir" style="height:30px;font-size:12px;">打开目录</button>
+          </div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn-tonal-pill" id="dl-scan" style="height:30px;font-size:12px;">找回本地</button>
-          <button class="btn-tonal-pill" id="dl-open-dir" style="height:30px;font-size:12px;">打开目录</button>
+        <div class="dl-summary-bar">
+          <span id="dl-summary-text">共 ${downloads.length} 个任务 · 进行中 ${activeCnt} 个${speedTxt} · 已占用 ${fmtBytes(totalBytes)}</span>
         </div>
       </div>
     `;
@@ -153,7 +341,8 @@ export async function renderFavorites(root) {
   const renderHistoryCard = (item, i) => {
     const k = itemKey(item);
     const checked = selectedKeys.has(k);
-    const isLiveItem = Boolean(item.isLive || item.mediaType === 'live');
+    const isLiveItem = isLiveMedia(item);
+    const isAudioItem = isAudioMedia(item);
     const posSec = Number(item.positionSec || 0);
     const durSec = Number(item.durationSec || 0);
     const pct = (!isLiveItem && durSec > 0 && posSec > 0) ? Math.min(100, Math.max(1, Math.round((posSec / durSec) * 100))) : 0;
@@ -176,16 +365,15 @@ export async function renderFavorites(root) {
       `;
     }
     return `
-      <div class="poster-card" data-card-idx="${i}" style="${batchMode && checked ? 'outline:2px solid var(--accent-primary);border-radius:14px;' : ''}">
+      <div class="poster-card ${isAudioItem ? 'is-square' : ''} ${isLiveItem ? 'is-live-wide' : ''}" data-card-idx="${i}" style="${batchMode && checked ? 'outline:2px solid var(--accent-primary);border-radius:14px;' : ''}">
         <div class="poster-thumb">
-          ${item.poster ? `<img src="${escapeAttr(item.poster)}" alt="" loading="lazy" />` : ''}
+          ${buildFavThumbHtml(item)}
           ${batchMode ? `<div style="position:absolute;top:8px;right:8px;width:22px;height:22px;border-radius:50%;background:${checked ? 'var(--accent-primary)' : 'rgba(0,0,0,0.65)'};color:${checked ? '#000' : '#fff'};display:grid;place-items:center;font-size:12px;font-weight:700;">${checked ? '✓' : ''}</div>` : `
             <div class="card-hover-actions">
               <button class="card-hover-btn" data-open-detail="${i}" title="查看详情">详情</button>
               <button class="card-hover-btn is-del" data-del-item="${i}" title="删除记录">✕</button>
             </div>
           `}
-          ${pct > 0 ? `<div style="position:absolute;left:0;right:0;bottom:0;height:4px;background:rgba(0,0,0,0.6);"><div style="width:${pct}%;height:100%;background:var(--accent-primary);"></div></div>` : ''}
         </div>
         <div class="poster-title" title="${escapeAttr(item.title)}">${escapeHtml(item.title)}</div>
         ${sub ? `<div class="poster-sub">${escapeHtml(sub)}</div>` : ''}
@@ -196,27 +384,103 @@ export async function renderFavorites(root) {
 
   let bodyHtml = '';
   if (seg === 'downloads') {
-    bodyHtml = dlFiltered.length > 0
-      ? `<div class="grouped-card">${dlFiltered.map(d => {
-          const pct = d.totalBytes > 0 ? Math.min(100, Math.round((d.receivedBytes / d.totalBytes) * 100)) : 0;
-          const statusLabel = d.status === 'completed' ? '已完成' : (d.status === 'downloading' ? `下载中 ${pct}%` : (d.status === 'paused' ? '已暂停' : '失败'));
+    if (dlFiltered.length > 0) {
+      const seriesMap = new Map();
+      for (const d of dlFiltered) {
+        const sk = getSeriesKey(d);
+        if (!seriesMap.has(sk)) seriesMap.set(sk, []);
+        seriesMap.get(sk).push(d);
+      }
+
+      const renderSingleDlRow = (d, epLabel) => {
+        const pct = getDownloadPct(d);
+        const sp = d.status === 'downloading' ? fmtSpeed(d.speedBytesPerSec) : '';
+        const meta = `${getDownloadStatusText(d)} · ${fmtBytes(d.receivedBytes)}${sp ? ' · ' + sp : ''}${d.error ? ' · ' + d.error : ''}`;
+        const canPause = d.status === 'downloading' || d.status === 'queued';
+        const canResume = d.status === 'paused' || d.status === 'failed' || d.status === 'cancelled';
+        return `
+          <div class="dl-ep-row ${d.status === 'completed' ? 'is-playable' : ''}" data-dl-id="${escapeAttr(d.id)}" data-play-dl="${escapeAttr(d.id)}">
+            <div class="dl-ep-main">
+              <div class="dl-ep-title">${escapeHtml(epLabel)}</div>
+              <div class="dl-progress-track"><div class="dl-progress-fill ${d.status === 'completed' ? 'is-done' : ''}" style="width:${pct}%"></div></div>
+              <div class="dl-row-meta">${escapeHtml(meta)}</div>
+            </div>
+            <div class="dl-row-actions">
+              ${canPause ? `<button class="btn-tonal-pill" data-pause-dl="${escapeAttr(d.id)}" style="height:28px;padding:0 10px;font-size:12px;">暂停</button>` : ''}
+              ${canResume ? `<button class="btn-tonal-pill" data-resume-dl="${escapeAttr(d.id)}" style="height:28px;padding:0 10px;font-size:12px;">${d.status === 'paused' ? '继续' : '重试'}</button>` : ''}
+              ${d.status === 'completed' ? `<button class="btn-tonal-pill" data-play-btn-dl="${escapeAttr(d.id)}" style="height:28px;padding:0 10px;font-size:12px;color:var(--accent-primary);">播放</button>` : ''}
+              <button class="btn-tonal-pill" data-del-dl="${escapeAttr(d.id)}" style="height:28px;padding:0 10px;font-size:12px;color:var(--accent-danger);">删除</button>
+            </div>
+          </div>
+        `;
+      };
+
+      const blocks = [...seriesMap.entries()].map(([sk, items]) => {
+        if (items.length === 1) {
+          const d = items[0];
+          const pct = getDownloadPct(d);
+          const sp = d.status === 'downloading' ? fmtSpeed(d.speedBytesPerSec) : '';
+          const meta = `${getDownloadStatusText(d)} · ${fmtBytes(d.receivedBytes)}${sp ? ' · ' + sp : ''}${d.error ? ' · ' + d.error : ''}`;
+          const canPause = d.status === 'downloading' || d.status === 'queued';
+          const canResume = d.status === 'paused' || d.status === 'failed' || d.status === 'cancelled';
           return `
-            <div class="grouped-row" data-play-dl="${escapeHtml(d.id)}">
-              <div class="row-icon-box">↓</div>
-              <div class="row-main">
-                <div class="row-title">${escapeHtml(d.title)}</div>
-                <div class="row-sub">${statusLabel} · ${Math.round((d.receivedBytes || 0) / 1048576)} MB${d.error ? ' · ' + escapeHtml(d.error) : ''}</div>
-              </div>
-              <div style="display:flex;gap:6px;align-items:center;">
-                ${d.status === 'downloading' ? `<button class="btn-tonal-pill" data-pause-dl="${escapeHtml(d.id)}" style="height:28px;padding:0 10px;font-size:12px;">暂停</button>` : ''}
-                ${(d.status === 'paused' || d.status === 'failed') ? `<button class="btn-tonal-pill" data-resume-dl="${escapeHtml(d.id)}" style="height:28px;padding:0 10px;font-size:12px;">继续</button>` : ''}
-                ${d.status === 'completed' ? '<span style="font-size:12.5px;color:var(--accent-primary);">播放 ›</span>' : ''}
-                <button class="btn-tonal-pill" data-del-dl="${escapeHtml(d.id)}" style="height:28px;padding:0 10px;font-size:12px;color:var(--accent-danger);">删除</button>
+            <div class="dl-series-card dl-single-card" data-dl-id="${escapeAttr(d.id)}" data-play-dl="${escapeAttr(d.id)}">
+              <div class="dl-series-head">
+                <div class="dl-poster-thumb">${d.poster ? `<img src="${escapeAttr(d.poster)}" alt="" loading="lazy" />` : '<span>↓</span>'}</div>
+                <div class="dl-series-info">
+                  <div class="dl-series-title">${escapeHtml(d.title)}</div>
+                  <div class="dl-progress-track"><div class="dl-progress-fill ${d.status === 'completed' ? 'is-done' : ''}" style="width:${pct}%"></div></div>
+                  <div class="dl-row-meta">${escapeHtml(meta)}</div>
+                </div>
+                <div class="dl-row-actions">
+                  ${canPause ? `<button class="btn-tonal-pill" data-pause-dl="${escapeAttr(d.id)}" style="height:28px;padding:0 10px;font-size:12px;">暂停</button>` : ''}
+                  ${canResume ? `<button class="btn-tonal-pill" data-resume-dl="${escapeAttr(d.id)}" style="height:28px;padding:0 10px;font-size:12px;">${d.status === 'paused' ? '继续' : '重试'}</button>` : ''}
+                  ${d.status === 'completed' ? `<button class="btn-tonal-pill" data-play-btn-dl="${escapeAttr(d.id)}" style="height:28px;padding:0 10px;font-size:12px;color:var(--accent-primary);">播放</button>` : ''}
+                  <button class="btn-tonal-pill" data-del-dl="${escapeAttr(d.id)}" style="height:28px;padding:0 10px;font-size:12px;color:var(--accent-danger);">删除</button>
+                </div>
               </div>
             </div>
           `;
-        }).join('')}</div>`
-      : renderEmpty('暂无下载任务', '在影片或播客详情页点击“下载”，即可离线观看与收听');
+        }
+
+        const hasActive = items.some(x => x.status === 'downloading' || x.status === 'queued');
+        if (hasActive && !collapsedByUser.has(sk)) expandedSeries.add(sk);
+        const isOpen = expandedSeries.has(sk);
+        const doneCount = items.filter(x => x.status === 'completed').length;
+        const avgPct = Math.round(items.reduce((s, x) => s + getDownloadPct(x), 0) / items.length);
+        const groupBytes = items.reduce((s, x) => s + (x.receivedBytes || 0), 0);
+        const groupSpeed = items.reduce((s, x) => s + (x.status === 'downloading' ? (x.speedBytesPerSec || 0) : 0), 0);
+        const poster = items.find(x => x.poster)?.poster || '';
+        const hasPausable = items.some(x => x.status === 'downloading' || x.status === 'queued');
+        const hasResumable = items.some(x => x.status === 'paused' || x.status === 'failed' || x.status === 'cancelled');
+
+        const sortedItems = [...items].sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+
+        return `
+          <div class="dl-series-card">
+            <div class="dl-series-head" data-toggle-series="${escapeAttr(sk)}">
+              <div class="dl-poster-thumb">${poster ? `<img src="${escapeAttr(poster)}" alt="" loading="lazy" />` : '<span>剧</span>'}</div>
+              <div class="dl-series-info">
+                <div class="dl-series-title">${escapeHtml(sk)} <span class="dl-series-count">已完成 ${doneCount}/${items.length} 集</span></div>
+                <div class="dl-progress-track"><div class="dl-progress-fill ${doneCount === items.length ? 'is-done' : ''}" style="width:${avgPct}%"></div></div>
+                <div class="dl-row-meta">共 ${fmtBytes(groupBytes)}${groupSpeed > 0 ? ' · ' + fmtSpeed(groupSpeed) : ''}</div>
+              </div>
+              <div class="dl-row-actions">
+                ${hasPausable ? `<button class="btn-tonal-pill" data-series-pause="${escapeAttr(sk)}" style="height:28px;padding:0 10px;font-size:12px;">全部暂停</button>` : ''}
+                ${hasResumable ? `<button class="btn-tonal-pill" data-series-resume="${escapeAttr(sk)}" style="height:28px;padding:0 10px;font-size:12px;">全部继续</button>` : ''}
+                <button class="btn-tonal-pill" data-series-del="${escapeAttr(sk)}" style="height:28px;padding:0 10px;font-size:12px;color:var(--accent-danger);">删整组</button>
+                <button class="btn-tonal-pill" data-toggle-series="${escapeAttr(sk)}" style="height:28px;padding:0 10px;font-size:12px;">${isOpen ? '收起 ▴' : '展开 ▾'}</button>
+              </div>
+            </div>
+            ${isOpen ? `<div class="dl-series-body">${sortedItems.map(d => renderSingleDlRow(d, getEpisodeName(d, sk))).join('')}</div>` : ''}
+          </div>
+        `;
+      });
+
+      bodyHtml = `<div class="dl-list-wrap">${blocks.join('')}</div>`;
+    } else {
+      bodyHtml = renderEmpty('暂无下载任务', '在影片或播客详情页点击“下载”，即可离线观看与收听');
+    }
   } else if (seg === 'history' && rawList.length > 0) {
     const groups = new Map([['今天', []], ['昨天', []], ['更早', []]]);
     rawList.forEach((item, idx) => groups.get(getTimeBucket(item.viewedAt)).push({ item, idx }));
@@ -229,10 +493,12 @@ export async function renderFavorites(root) {
   } else if (rawList.length > 0) {
     bodyHtml = `<div class="media-grid">${rawList.map((item, i) => {
       const checked = selectedKeys.has(itemKey(item));
+      const isLiveItem = isLiveMedia(item);
+      const isAudioItem = isAudioMedia(item);
       return `
-        <div class="poster-card" data-card-idx="${i}" style="${batchMode && checked ? 'outline:2px solid var(--accent-primary);border-radius:14px;' : ''}">
+        <div class="poster-card ${isAudioItem ? 'is-square' : ''} ${isLiveItem ? 'is-live-wide' : ''}" data-card-idx="${i}" style="${batchMode && checked ? 'outline:2px solid var(--accent-primary);border-radius:14px;' : ''}">
           <div class="poster-thumb">
-            ${item.poster ? `<img src="${escapeAttr(item.poster)}" alt="" loading="lazy" />` : ''}
+            ${buildFavThumbHtml(item)}
             ${batchMode ? `<div style="position:absolute;top:8px;right:8px;width:22px;height:22px;border-radius:50%;background:${checked ? 'var(--accent-primary)' : 'rgba(0,0,0,0.65)'};color:${checked ? '#000' : '#fff'};display:grid;place-items:center;font-size:12px;font-weight:700;">${checked ? '✓' : ''}</div>` : `
               <div class="card-hover-actions">
                 <button class="card-hover-btn is-del" data-del-item="${i}" title="取消收藏">✕</button>
@@ -329,6 +595,32 @@ export async function renderFavorites(root) {
     renderFavorites(root);
   });
   root.querySelector('#dl-open-dir')?.addEventListener('click', () => callHost('downloads.openFolder'));
+  root.querySelector('#dl-pause-all')?.addEventListener('click', async () => {
+    const targets = downloads.filter(x => x.status === 'downloading' || x.status === 'queued');
+    for (const d of targets) await callHost('downloads.pause', { id: d.id });
+    if (targets.length > 0) showToast(`已暂停 ${targets.length} 个任务`);
+    renderFavorites(root);
+  });
+  root.querySelector('#dl-resume-all')?.addEventListener('click', async () => {
+    const targets = downloads.filter(x => x.status === 'paused' || x.status === 'failed' || x.status === 'cancelled');
+    for (const d of targets) await callHost('downloads.resume', { id: d.id });
+    if (targets.length > 0) showToast(`已重新加入 ${targets.length} 个任务`);
+    renderFavorites(root);
+  });
+  root.querySelector('#dl-retry-failed')?.addEventListener('click', async () => {
+    const targets = downloads.filter(x => x.status === 'failed' || x.status === 'cancelled');
+    for (const d of targets) await callHost('downloads.resume', { id: d.id });
+    if (targets.length > 0) showToast(`已重试 ${targets.length} 个失败任务`);
+    renderFavorites(root);
+  });
+  root.querySelector('#dl-clear-done')?.addEventListener('click', async () => {
+    if (!downloads.some(x => x.status === 'completed')) return showToast('没有已完成的记录');
+    if (await showConfirmDialog({ title: '清空下载记录', message: '确定清空所有已完成的下载记录？（不会删除本地视频文件）', confirmText: '清空', danger: true })) {
+      await callHost('downloads.clearCompleted');
+      showToast('已清空已完成记录');
+      renderFavorites(root);
+    }
+  });
 
   root.querySelector('#fav-more-btn')?.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -471,6 +763,48 @@ export async function renderFavorites(root) {
     });
   });
 
+  root.querySelectorAll('[data-toggle-series]').forEach(el => {
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('button') && !e.target.closest('[data-toggle-series]')?.matches('button')) return;
+      e.stopPropagation();
+      const sk = el.dataset.toggleSeries;
+      if (expandedSeries.has(sk)) {
+        expandedSeries.delete(sk);
+        collapsedByUser.add(sk);
+      } else {
+        expandedSeries.add(sk);
+        collapsedByUser.delete(sk);
+      }
+      renderFavorites(root);
+    });
+  });
+
+  root.querySelectorAll('[data-series-pause]').forEach(b => b.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const sk = b.dataset.seriesPause;
+    const targets = downloads.filter(x => getSeriesKey(x) === sk && (x.status === 'downloading' || x.status === 'queued'));
+    for (const d of targets) await callHost('downloads.pause', { id: d.id });
+    renderFavorites(root);
+  }));
+  root.querySelectorAll('[data-series-resume]').forEach(b => b.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const sk = b.dataset.seriesResume;
+    const targets = downloads.filter(x => getSeriesKey(x) === sk && (x.status === 'paused' || x.status === 'failed' || x.status === 'cancelled'));
+    for (const d of targets) await callHost('downloads.resume', { id: d.id });
+    renderFavorites(root);
+  }));
+  root.querySelectorAll('[data-series-del]').forEach(b => b.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const sk = b.dataset.seriesDel;
+    const targets = downloads.filter(x => getSeriesKey(x) === sk);
+    if (targets.length === 0) return;
+    if (!await showConfirmDialog({ title: '删除整组下载', message: `确定删除《${sk}》全部 ${targets.length} 个任务及本地文件？`, confirmText: '删除', danger: true })) return;
+    for (const d of targets) await callHost('downloads.remove', { id: d.id });
+    expandedSeries.delete(sk);
+    showToast(`已删除《${sk}》下载任务`);
+    renderFavorites(root);
+  }));
+
   root.querySelectorAll('[data-pause-dl]').forEach(b => b.addEventListener('click', async (e) => {
     e.stopPropagation();
     await callHost('downloads.pause', { id: b.dataset.pauseDl });
@@ -488,14 +822,34 @@ export async function renderFavorites(root) {
     renderFavorites(root);
   }));
 
+  const playDownloadById = (dlId) => {
+    const dl = downloads.find(x => x.id === dlId);
+    if (!dl || dl.status !== 'completed') return;
+    const sk = getSeriesKey(dl);
+    const sameSeriesDone = downloads
+      .filter(x => x.status === 'completed' && getSeriesKey(x) === sk)
+      .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+    const episodes = sameSeriesDone.length > 0
+      ? sameSeriesDone.map(x => ({ title: getEpisodeName(x, sk), url: x.localUrl }))
+      : [{ title: dl.title, url: dl.localUrl }];
+    const epIdx = Math.max(0, sameSeriesDone.findIndex(x => x.id === dl.id));
+    pushRoute({
+      name: 'player',
+      params: { item: { id: dl.id, sourceId: 'local', title: sk || dl.title, poster: dl.poster }, episodes, episodeIndex: epIdx }
+    });
+  };
+
+  root.querySelectorAll('[data-play-btn-dl]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      playDownloadById(btn.dataset.playBtnDl);
+    });
+  });
+
   root.querySelectorAll('[data-play-dl]').forEach(row => {
-    row.addEventListener('click', () => {
-      const dl = downloads.find(x => x.id === row.dataset.playDl);
-      if (!dl || dl.status !== 'completed') return;
-      pushRoute({
-        name: 'player',
-        params: { item: { id: dl.id, sourceId: 'local', title: dl.title, poster: dl.poster }, episodes: [{ title: dl.title, url: dl.localUrl }], episodeIndex: 0 }
-      });
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      playDownloadById(row.dataset.playDl);
     });
   });
 }

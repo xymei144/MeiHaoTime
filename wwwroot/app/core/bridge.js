@@ -38,9 +38,9 @@ export function onHostEvent(event, fn) {
 }
 
 async function fallbackHost(action, payload) {
-  if (action === 'storage.get') return localStorage.getItem('wb_' + payload.key);
-  if (action === 'storage.set') { localStorage.setItem('wb_' + payload.key, payload.value); return true; }
-  if (action === 'storage.remove') { localStorage.removeItem('wb_' + payload.key); return true; }
+  if (action === 'storage.get') return localStorage.getItem('mht_' + payload.key);
+  if (action === 'storage.set') { localStorage.setItem('mht_' + payload.key, payload.value); return true; }
+  if (action === 'storage.remove') { localStorage.removeItem('mht_' + payload.key); return true; }
   if (action === 'window.getState') return { maximized: false, fullscreen: false, proxyBaseUrl: location.origin, space: 'primary', dataDir: './data/primary', downloadDir: './data/primary/downloads' };
   if (action === 'http.request') {
     const r = await fetch(payload.url, { method: payload.method || 'GET', headers: payload.headers });

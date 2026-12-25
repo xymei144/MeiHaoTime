@@ -1,8 +1,9 @@
-import { state, pushRoute } from '../core/state.js';
+import { state, clearRoutes, pushRoute, notify } from '../core/state.js';
 import { loadTmdbDiscover, loadArtworkCache, getCachedArtwork, enrichArtworkByTitle, saveSourceFallbackArtwork } from '../core/tmdb.js';
 import { loadZhuixinDiscover } from '../core/zhuixin.js';
 import { loadLiveSource } from '../core/m3u.js';
-import { getAllHomeSources, loadJsSourceDiscover, loadJsSourceDetail, loadVodDiscover, invokeJsLogin } from '../core/source-runtime.js';
+import { getAllHomeSources, loadJsSourceDiscover, loadJsSourceDetail, loadVodDiscover, invokeJsLogin, getJsSourceMeta } from '../core/source-runtime.js';
+import { setActiveSettingsSection } from './settings.js';
 import { formatSourceError } from '../core/diagnostics.js';
 import { callHost, showToast } from '../core/bridge.js';
 import { renderPosterCard, escapeHtml, escapeAttr } from '../components/poster-card.js';
@@ -10,8 +11,9 @@ import { attachNavScrollAutoHide } from '../components/bottom-nav.js';
 import { openSourceSheet, renderSourceIconHtml } from './source-sheet.js';
 
 const discoverCache = new Map(); // sourceId -> { ts, data }
+const jsMetaCache = new Map();   // sourceId -> metadata
 const STALE_MS = 30 * 60 * 1000;
-const EXPIRE_MS = 24 * 60 * 60 * 1000;
+const EXPIRE_MS = 7 * 24 * 60 * 60 * 1000;
 let diskCacheLoaded = false;
 let prewarmStarted = false;
 let saveCacheTimer = null;
@@ -450,19 +452,42 @@ function drawDiscover(root, activeSource) {
         ${rail.items.map(item => {
           const idx = allCards.length;
           allCards.push(item);
-          return renderPosterCard(item, idx);
+          return renderPosterCard(suppressHero ? { ...item, isLive: true } : item, idx);
         }).join('')}
       </div>
     </section>
   `).join('');
 
-  const hasLoginFn = !!(activeSource?.data?.code && /\blogin\s*\(/i.test(activeSource.data.code));
-  const loginBannerHtml = hasLoginFn ? `
+  const jsMeta = activeSource?.data ? jsMetaCache.get(activeSource.id) : null;
+  if (activeSource?.group === 'JS' && activeSource?.data && !jsMeta && !jsMetaCache.has(`__pending:${activeSource.id}`)) {
+    jsMetaCache.set(`__pending:${activeSource.id}`, true);
+    getJsSourceMeta(activeSource.data).then(meta => {
+      jsMetaCache.set(activeSource.id, meta || { supportsLogin: false });
+      if (state.tab === 'discover' && !state.route && discoverState.sourceId === activeSource.id) {
+        drawDiscover(root, activeSource);
+      }
+    }).catch(() => {
+      jsMetaCache.set(activeSource.id, { supportsLogin: false });
+    });
+  }
+  const supportsLogin = Boolean(jsMeta?.supportsLogin);
+  const missingAuthField = !supportsLogin && Array.isArray(jsMeta?.settings?.fields) && jsMeta.settings.fields.some(f => {
+    const k = String(f?.key || '').toLowerCase();
+    const isAuthKey = /(user|account|pass|pwd|cookie|token|auth|session)/.test(k);
+    const curVal = activeSource?.data?.settings?.[f.key];
+    return isAuthKey && !String(curVal || '').trim();
+  });
+  const loginBannerHtml = supportsLogin ? `
     <div style="margin:0 24px 12px;padding:10px 14px;border-radius:12px;background:rgba(180,197,255,0.1);display:flex;align-items:center;justify-content:space-between;gap:12px;">
-      <span style="font-size:12.5px;color:var(--text-primary);">该内容源支持账号登录以解锁完整资源</span>
-      <button class="chip-btn is-active" id="btn-src-login" style="height:28px;font-size:12px;">前往登录</button>
+      <span style="font-size:12.5px;color:var(--text-primary);">${activeSource?.data?.loginAccount ? `已登录账号：${escapeHtml(activeSource.data.loginAccount)}` : '该内容源支持账号登录以解锁完整资源'}</span>
+      <button class="chip-btn is-active" id="btn-src-login" style="height:28px;font-size:12px;">${activeSource?.data?.loginAccount ? '重新登录' : '前往登录'}</button>
     </div>
-  ` : '';
+  ` : (missingAuthField ? `
+    <div style="margin:0 24px 12px;padding:10px 14px;border-radius:12px;background:rgba(180,197,255,0.1);display:flex;align-items:center;justify-content:space-between;gap:12px;">
+      <span style="font-size:12.5px;color:var(--text-primary);">该内容源需要填写账号、Cookie 或密钥配置才能访问完整资源</span>
+      <button class="chip-btn is-active" id="btn-src-config" style="height:28px;font-size:12px;">去配置</button>
+    </div>
+  ` : '');
 
   const hasHero = heroItems.length > 0;
   document.getElementById('app')?.classList.toggle('is-win-over-hero', hasHero);
@@ -474,10 +499,12 @@ function drawDiscover(root, activeSource) {
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
       <div class="discover-topbar-actions">
-        <button class="topbar-search-pill" id="btn-open-search" title="聚合搜索" aria-label="聚合搜索">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <span>搜索影片、剧集...</span>
-        </button>
+        <form class="topbar-search-pill" id="discover-search-form">
+          <button type="submit" style="background:none;border:none;color:inherit;display:inline-flex;align-items:center;padding:0;cursor:pointer;" title="搜索" aria-label="搜索">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          </button>
+          <input id="discover-search-input" class="topbar-search-input" type="text" placeholder="在「${escapeAttr(activeSource.name)}」中搜索..." />
+        </form>
         <button class="topbar-icon-btn" id="btn-refresh-discover" title="刷新当前源" aria-label="刷新当前源">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
         </button>
@@ -488,11 +515,76 @@ function drawDiscover(root, activeSource) {
     <div id="hero-host">${suppressHero ? '' : renderHeroInner(data, discoverState.heroIndex)}</div>
     ${loginBannerHtml}
     ${chipsHtml}
+    ${(() => {
+      if (isLiveSource) return '';
+      const cwList = (state.history || [])
+        .filter(h => !h.isLive && Number(h.positionSec || 0) > 5)
+        .slice(0, 10);
+      if (cwList.length === 0) return '';
+      return `
+        <section class="section-block cw-section">
+          <div class="section-head">
+            <h2 class="section-title">继续观看</h2>
+            <button class="section-more" id="btn-cw-more">全部历史 ›</button>
+          </div>
+          <div class="cw-rail">
+            ${cwList.map((h, idx) => {
+              const dur = Number(h.durationSec || 0);
+              const pos = Number(h.positionSec || 0);
+              const pct = dur > 0 ? Math.min(99, Math.max(2, Math.round((pos / dur) * 100))) : 12;
+              const img = h.backdrop || h.poster || '';
+              const sub = [h.episodeTitle || '', dur > 0 ? `已看 ${pct}%` : ''].filter(Boolean).join(' · ') || '继续播放';
+              return `
+                <button class="cw-card" data-cw-idx="${idx}" title="${escapeHtml(h.title || '')}">
+                  <div class="cw-thumb">
+                    ${img ? `<img src="${escapeHtml(img)}" loading="lazy" alt="" onerror="window.__mhtImgError?.(this)" />` : ''}
+                    <div class="cw-play-badge">▶</div>
+                    <div class="cw-progress"><span style="width:${pct}%"></span></div>
+                  </div>
+                  <div class="cw-title">${escapeHtml(h.title || '未知影片')}</div>
+                  <div class="cw-sub">${escapeHtml(sub)}</div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </section>
+      `;
+    })()}
     ${discoverState.loading ? `<div class="empty-state"><div class="empty-title">正在加载 ${escapeHtml(activeSource.name)}...</div></div>` : ''}
     ${discoverState.error ? `<div class="empty-state"><div class="empty-title">加载失败</div><div class="empty-sub">${escapeHtml(discoverState.error)}</div><button class="btn-tonal-pill" id="btn-retry-discover" style="margin-top:8px;">点击重试</button></div>` : ''}
     ${railsHtml}
     <div style="height:88px;"></div>
   `;
+
+  root.querySelector('#btn-cw-more')?.addEventListener('click', () => {
+    state.tab = 'favorites';
+    state.favSegment = 'history';
+    notify();
+  });
+  root.querySelectorAll('[data-cw-idx]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const cwList = (state.history || []).filter(h => !h.isLive && Number(h.positionSec || 0) > 5).slice(0, 10);
+      const h = cwList[Number(btn.dataset.cwIdx)];
+      if (!h) return;
+      const lines = Array.isArray(h.lines) ? h.lines : [];
+      const lineIndex = Math.max(0, Math.min(Number(h.lineIndex || 0), Math.max(0, lines.length - 1)));
+      const episodes = lines[lineIndex]?.episodes || [];
+      if (episodes.length === 0) {
+        pushRoute({ name: 'detail', params: { item: h } });
+        return;
+      }
+      const epIndex = Math.max(0, Math.min(Number(h.episodeIndex || 0), episodes.length - 1));
+      const targetEp = episodes[epIndex];
+      const playItem = { ...h, sourceId: h.playSourceId || h.sourceId, isLive: Boolean(h.isLive || targetEp?.isLive) };
+      const dur = Number(h.durationSec || 0);
+      const pos = Number(h.positionSec || 0);
+      const resumePositionSec = (!playItem.isLive && pos > 3 && !(dur > 60 && pos >= dur - 15)) ? pos : 0;
+      pushRoute({
+        name: 'player',
+        params: { item: playItem, lines, lineIndex, episodes, episodeIndex: epIndex, resumePositionSec }
+      });
+    });
+  });
 
   attachNavScrollAutoHide(root);
 
@@ -628,17 +720,31 @@ function drawDiscover(root, activeSource) {
     invalidateDiscoverCache(activeSource.id);
     renderDiscover(root, true);
   });
-  root.querySelector('#btn-open-search')?.addEventListener('click', () => pushRoute({ name: 'search' }));
+  root.querySelector('#discover-search-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = root.querySelector('#discover-search-input')?.value.trim() || '';
+    pushRoute({
+      name: 'search',
+      params: { initialQuery: q, sourceId: activeSource.id, sourceName: activeSource.name }
+    });
+  });
   root.querySelector('#btn-src-login')?.addEventListener('click', async () => {
     try {
       showToast('正在打开登录流程...');
       const res = await invokeJsLogin(activeSource.data);
+      if (res?.account) activeSource.data.loginAccount = res.account;
       showToast(res?.account ? `已登录：${res.account}` : '登录流程已完成');
-      invalidateDiscoverCache();
-      renderDiscover(root);
+      invalidateDiscoverCache(activeSource.id);
+      renderDiscover(root, true);
     } catch (e) {
       showToast(`登录失败：${e.message}`);
     }
+  });
+  root.querySelector('#btn-src-config')?.addEventListener('click', () => {
+    setActiveSettingsSection('sources', 'js');
+    clearRoutes();
+    state.tab = 'settings';
+    notify();
   });
   root.querySelector('#btn-retry-discover')?.addEventListener('click', () => {
     invalidateDiscoverCache();
@@ -684,6 +790,20 @@ async function openItem(item, activeSource, allCards = []) {
     return;
   }
   if ((item.isLive || activeSource?.group === '直播') && activeSource?.data && item.link) {
+    if (activeSource?.id && allCards.length > 0) {
+      const seen = new Set();
+      state.liveChannelCache[activeSource.id] = allCards
+        .filter(x => x && x.link && !seen.has(x.link) && seen.add(x.link))
+        .map(x => ({
+          id: x.id,
+          title: x.title,
+          poster: x.poster,
+          subtitle: x.subtitle || '',
+          sourceId: activeSource.id,
+          link: x.link,
+          isLive: true
+        }));
+    }
     pushRoute({
       name: 'player',
       params: {

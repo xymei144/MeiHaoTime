@@ -22,10 +22,12 @@ public sealed class HostBridge : IDisposable
     private readonly MpvHost _mpv;
     private readonly Panel _mpvPanel;
     private readonly HttpClient _http;
+    private readonly HttpClient _downloadHttp;
     private MpvOverlayWindow? _mpvOverlay;
     private readonly MpvKeyMessageFilter _keyFilter;
     private readonly ConcurrentDictionary<string, byte[]> _binaryBuffers = new();
     private readonly ConcurrentDictionary<string, DownloadEntry> _downloads = new();
+    private readonly SemaphoreSlim _downloadQueueSem = new(3, 3);
     private readonly ConcurrentDictionary<string, Form> _browserSessions = new();
     private readonly ConcurrentDictionary<string, bool> _proxyDomains = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _cfCookies = new(StringComparer.OrdinalIgnoreCase);
@@ -36,17 +38,47 @@ public sealed class HostBridge : IDisposable
     private string? _stagedUpdateDir;
     private string? _stagedUpdateVersion;
 
+    private sealed class HiddenToolForm : Form
+    {
+        protected override bool ShowWithoutActivation => true;
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x00000080 | 0x08000000; // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+                return cp;
+            }
+        }
+    }
+
+    private void ShowModalBrowserWindow(Form win)
+    {
+        if (_form.TopMost) win.TopMost = true;
+        win.Show(_form);
+        win.BringToFront();
+        win.Activate();
+    }
+
     private sealed class DownloadEntry
     {
         public string Id { get; init; } = "";
         public string Title { get; init; } = "";
+        public string SeriesTitle { get; init; } = "";
+        public string EpisodeTitle { get; init; } = "";
         public string Url { get; init; } = "";
+        public string? Manifest { get; init; }
+        public string? BaseUrl { get; init; }
         public string FilePath { get; init; } = "";
         public string Poster { get; init; } = "";
         public Dictionary<string, string>? Headers { get; init; }
-        public string Status { get; set; } = "downloading";
+        public string Status { get; set; } = "queued";
         public long ReceivedBytes { get; set; }
         public long TotalBytes { get; set; }
+        public long SpeedBytesPerSec { get; set; }
+        public int TotalSegments { get; set; }
+        public int DoneSegments { get; set; }
+        public long CreatedAtMs { get; init; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         public string? Error { get; set; }
         public CancellationTokenSource Cts { get; set; } = new();
     }
@@ -58,6 +90,13 @@ public sealed class HostBridge : IDisposable
 
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    private bool StartWindowDrag()
+    {
+        ReleaseCapture();
+        SendMessage(_form.Handle, WM_NCLBUTTONDOWN, (IntPtr)2, IntPtr.Zero);
+        return true;
+    }
 
     private bool StartWindowResize(string dir)
     {
@@ -97,6 +136,14 @@ public sealed class HostBridge : IDisposable
             ServerCertificateCustomValidationCallback = (_, _, _, _) => true
         };
         _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
+        var dlHandler = new HttpClientHandler
+        {
+            AutomaticDecompression = DecompressionMethods.All,
+            AllowAutoRedirect = true,
+            UseCookies = false,
+            ServerCertificateCustomValidationCallback = (_, _, _, _) => true
+        };
+        _downloadHttp = new HttpClient(dlHandler) { Timeout = Timeout.InfiniteTimeSpan };
         _form.Move += (_, _) => SyncMpvOverlay();
         _form.SizeChanged += (_, _) => SyncMpvOverlay();
         _form.VisibleChanged += (_, _) => SyncMpvOverlay();
@@ -105,15 +152,34 @@ public sealed class HostBridge : IDisposable
         _mpvPanel.VisibleChanged += (_, _) => SyncMpvOverlay();
         _keyFilter = new MpvKeyMessageFilter(this);
         Application.AddMessageFilter(_keyFilter);
+        LoadSpaceCookies();
     }
 
     private sealed class MpvKeyMessageFilter(HostBridge owner) : IMessageFilter
     {
+        private Point _lastMouseScreenPt = Point.Empty;
+
         public bool PreFilterMessage(ref Message m)
         {
-            if (m.Msg != 0x0100 && m.Msg != 0x0101) return false;
             if (!owner._mpvPanel.Visible || owner._mpvOverlay == null || !owner._mpvOverlay.IsVisible)
                 return false;
+
+            if (m.Msg == 0x0200) // WM_MOUSEMOVE
+            {
+                var pt = Cursor.Position;
+                if (Math.Abs(pt.X - _lastMouseScreenPt.X) > 2 || Math.Abs(pt.Y - _lastMouseScreenPt.Y) > 2)
+                {
+                    _lastMouseScreenPt = pt;
+                    owner._mpvOverlay.BumpHud();
+                }
+                return false;
+            }
+            if (m.Msg == 0x0201) // WM_LBUTTONDOWN
+            {
+                owner._mpvOverlay.BumpHud();
+                return false;
+            }
+            if (m.Msg != 0x0100 && m.Msg != 0x0101) return false;
             int vk = (int)m.WParam;
             bool isRepeat = (m.LParam.ToInt64() & (1L << 30)) != 0;
             return owner._mpvOverlay.HandleWin32Key(m.Msg, vk, isRepeat);
@@ -186,10 +252,18 @@ public sealed class HostBridge : IDisposable
             "window.minimize" => OnUi(() => { _form.WindowState = FormWindowState.Minimized; return true; }),
             "window.maximize" => OnUi(() =>
             {
-                if (_form is MainForm mf && mf.IsFullscreen)
+                if (_form is MainForm mf)
                 {
-                    mf.SetFullscreen(false);
+                    bool maximized = mf.ToggleMaximizeOrRestore();
+                    _mpvOverlay?.SetMiniPipMode(mf.IsMiniPip);
                     SyncMpvOverlay();
+                    SendEvent("window.stateChanged", new
+                    {
+                        maximized,
+                        fullscreen = mf.IsFullscreen,
+                        topMost = mf.IsMiniPip
+                    });
+                    return maximized;
                 }
                 _form.WindowState = _form.WindowState == FormWindowState.Maximized
                     ? FormWindowState.Normal
@@ -197,9 +271,23 @@ public sealed class HostBridge : IDisposable
                 return _form.WindowState == FormWindowState.Maximized;
             }),
             "window.close" => OnUi(() => { _form.Close(); return true; }),
+            "window.startDrag" => OnUi(() => StartWindowDrag()),
             "window.startResize" => OnUi(() => StartWindowResize(payload.TryGetProperty("dir", out var dEl) ? (dEl.GetString() ?? "") : "")),
             "window.fullscreen" => OnUi(() => ToggleFullscreen(payload)),
-            "window.setTopMost" => OnUi(() => { _form.TopMost = payload.TryGetProperty("topMost", out var tm) && tm.GetBoolean(); return _form.TopMost; }),
+            "window.setTopMost" => OnUi(() =>
+            {
+                bool on = payload.TryGetProperty("topMost", out var tm) && tm.GetBoolean();
+                bool res = (_form as MainForm)?.SetMiniPip(on) ?? false;
+                _mpvOverlay?.SetMiniPipMode(res);
+                SyncMpvOverlay();
+                SendEvent("window.stateChanged", new
+                {
+                    maximized = _form.WindowState == FormWindowState.Maximized,
+                    fullscreen = (_form as MainForm)?.IsFullscreen ?? false,
+                    topMost = res
+                });
+                return res;
+            }),
             "window.getState" => OnUi(() =>
             {
                 var wa = Screen.FromControl(_form)?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
@@ -240,13 +328,35 @@ public sealed class HostBridge : IDisposable
             "mpv.setBounds" => OnUi(() => MpvSetBounds(payload)),
             "mpv.setVisible" => OnUi(() => MpvSetVisible(payload)),
             "mpv.updateOverlay" => OnUi(() => { _mpvOverlay?.UpdateState(payload); return true; }),
+            "mpv.updateDrawer" => OnUi(() =>
+            {
+                _mpvOverlay?.UpdateDrawer(payload, false);
+                return true;
+            }),
             "mpv.updateSwitchSources" => OnUi(() => { _mpvOverlay?.UpdateSwitchSources(payload); return true; }),
+            "mpv.setEnhance" => MpvSetEnhance(payload),
+            "mpv.setAudioEnhance" => MpvSetAudioEnhance(payload),
+            "mpv.setVideoLayout" => MpvSetVideoLayout(payload),
+            "mpv.setVideoEq" => MpvSetVideoEq(payload),
+            "mpv.loadSub" => _mpv.LoadExternalSub(payload.TryGetProperty("path", out var lsubP) ? (lsubP.GetString() ?? "") : ""),
+            "mpv.getGpuInfo" => GetGpuInfoJson(),
             "mpv.osd" => OnUi(() => { _mpvOverlay?.ShowOsd(payload.TryGetProperty("text", out var t) ? (t.GetString() ?? "") : ""); return true; }),
             "mpv.stop" => MpvStopOffUi(),
 
+            // Lossless Scaling (external frame-gen integration)
+            "ls.detect" => LosslessScalingService.Detect(payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("path", out var ldp) ? ldp.GetString() : null),
+            "ls.pickPath" => OnUi(() => PickLosslessScalingExe()),
+            "ls.toggle" => await LosslessScalingService.ToggleAsync(
+                _form,
+                payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("path", out var ltp) ? ltp.GetString() : null,
+                payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("hotkey", out var lth) ? lth.GetString() : "Ctrl+Alt+S",
+                payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("enable", out var lte) && lte.GetBoolean()
+            ).ConfigureAwait(false),
+            "ls.stop" => MpvStopLosslessScaling(),
+
             // Cache management
             "cache.getUsage" => CacheGetUsage(),
-            "cache.clear" => CacheClear(),
+            "cache.clear" => await CacheClearAsync(payload).ConfigureAwait(false),
 
             // HTTP
             "http.request" => await HandleHttpRequestAsync(payload).ConfigureAwait(false),
@@ -269,6 +379,7 @@ public sealed class HostBridge : IDisposable
 
             // Storage & Space
             "storage.get" => StorageGet(payload),
+            "storage.getFromSpace" => StorageGet(payload),
             "storage.set" => StorageSet(payload),
             "storage.remove" => StorageRemove(payload),
             "storage.switchSpace" => StorageSwitchSpace(payload),
@@ -300,6 +411,7 @@ public sealed class HostBridge : IDisposable
 
             // Browser session & Media sniffer
             "browser.run" => await HandleBrowserRunAsync(payload).ConfigureAwait(false),
+            "browser.loginWeb" => await HandleInteractiveLoginAsync(payload).ConfigureAwait(false),
             "browserSession.open" => OnUi(() => OpenBrowserSession(payload)),
             "browserSession.close" => OnUi(() => CloseBrowserSession(payload)),
 
@@ -323,7 +435,7 @@ public sealed class HostBridge : IDisposable
                       (enEl.ValueKind == JsonValueKind.True || enEl.ValueKind == JsonValueKind.False)
             ? mf.SetFullscreen(enEl.GetBoolean())
             : mf.ToggleFullscreen();
-        SyncMpvOverlay();
+        SendEvent("window.state", new { fullscreen = result });
         return result;
     }
 
@@ -339,11 +451,14 @@ public sealed class HostBridge : IDisposable
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
-            throw new ArgumentException("WBX_BROWSER:" + JsonSerializer.Serialize(new { code = "INVALID_RESPONSE", message = "无效的网页地址" }));
+            throw new ArgumentException("MHT_BROWSER:" + JsonSerializer.Serialize(new { code = "INVALID_RESPONSE", message = "无效的网页地址" }));
         }
 
         var host = uri.Host;
-        var timeoutMs = p.TryGetProperty("timeoutMs", out var tEl) && tEl.TryGetInt32(out var tm) ? Math.Clamp(tm, 5000, 45000) : 25000;
+        var interactive = p.TryGetProperty("interactive", out var intEl) && intEl.ValueKind == JsonValueKind.True;
+        var timeoutMs = p.TryGetProperty("timeoutMs", out var tEl) && tEl.TryGetInt32(out var tm)
+            ? Math.Clamp(tm, 5000, interactive ? 180000 : 45000)
+            : (interactive ? 120000 : 25000);
         var customUa = p.TryGetProperty("userAgent", out var uaEl) && uaEl.ValueKind == JsonValueKind.String ? uaEl.GetString() : null;
         var successExpr = p.TryGetProperty("success", out var sEl) && sEl.TryGetProperty("expression", out var seEl) ? seEl.GetString() : null;
         var failureExpr = p.TryGetProperty("failure", out var fEl) && fEl.TryGetProperty("expression", out var feEl) ? feEl.GetString() : null;
@@ -363,24 +478,36 @@ public sealed class HostBridge : IDisposable
 
             await OnUiAsync(async () =>
             {
-                hiddenForm = new Form
-                {
-                    ShowInTaskbar = false,
-                    Opacity = 0,
-                    FormBorderStyle = FormBorderStyle.None,
-                    StartPosition = FormStartPosition.Manual,
-                    Location = new Point(-32000, -32000),
-                    Size = new Size(1024, 720)
-                };
+                hiddenForm = interactive
+                    ? new Form
+                    {
+                        Text = "账号登录 · 莓好时光",
+                        ShowInTaskbar = true,
+                        FormBorderStyle = FormBorderStyle.Sizable,
+                        StartPosition = FormStartPosition.CenterParent,
+                        Size = new Size(1024, 720),
+                        BackColor = Color.FromArgb(14, 16, 21)
+                    }
+                    : new HiddenToolForm
+                    {
+                        ShowInTaskbar = false,
+                        Opacity = 0,
+                        FormBorderStyle = FormBorderStyle.None,
+                        StartPosition = FormStartPosition.Manual,
+                        Location = new Point(-32000, -32000),
+                        Size = new Size(1024, 720)
+                    };
                 wv = new WebView2 { Dock = DockStyle.Fill };
                 hiddenForm.Controls.Add(wv);
-                hiddenForm.Show();
+                if (interactive) ShowModalBrowserWindow(hiddenForm);
+                else hiddenForm.Show();
 
                 var solverDir = Path.Combine(_paths.WebViewUserData, "cf_solver");
                 Directory.CreateDirectory(solverDir);
-                CoreWebView2EnvironmentOptions? opts = string.IsNullOrWhiteSpace(proxyUrl)
-                    ? null
-                    : new CoreWebView2EnvironmentOptions($"--proxy-server={proxyUrl}");
+                var solverArgs = string.IsNullOrWhiteSpace(proxyUrl)
+                    ? "--disk-cache-size=33554432 --media-cache-size=16777216"
+                    : $"--proxy-server={proxyUrl} --disk-cache-size=33554432 --media-cache-size=16777216";
+                var opts = new CoreWebView2EnvironmentOptions(solverArgs);
                 var env = await CoreWebView2Environment.CreateAsync(null, solverDir, opts);
                 await wv.EnsureCoreWebView2Async(env);
                 if (!string.IsNullOrWhiteSpace(customUa))
@@ -431,14 +558,65 @@ public sealed class HostBridge : IDisposable
             }
 
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            bool promotedInteractive = interactive;
             while (DateTime.UtcNow < deadline && hiddenForm != null && !hiddenForm.IsDisposed && wv != null)
             {
+                if (!promotedInteractive && navDone)
+                {
+                    var probeTitle = await OnUiAsync(() =>
+                    {
+                        var t = wv.CoreWebView2?.DocumentTitle ?? "";
+                        var cur = wv.CoreWebView2?.Source ?? "";
+                        return Task.FromResult((t, cur));
+                    }).ConfigureAwait(false);
+                    bool needsHuman = probeTitle.t.Contains("Just a moment", StringComparison.OrdinalIgnoreCase)
+                        || probeTitle.t.Contains("Attention Required", StringComparison.OrdinalIgnoreCase)
+                        || probeTitle.t.Contains("登录", StringComparison.OrdinalIgnoreCase)
+                        || probeTitle.t.Contains("Sign in", StringComparison.OrdinalIgnoreCase)
+                        || probeTitle.t.Contains("Log in", StringComparison.OrdinalIgnoreCase)
+                        || probeTitle.cur.Contains("login", StringComparison.OrdinalIgnoreCase)
+                        || probeTitle.cur.Contains("signin", StringComparison.OrdinalIgnoreCase);
+                    if (needsHuman)
+                    {
+                        promotedInteractive = true;
+                        deadline = DateTime.UtcNow.AddMilliseconds(90000);
+                        await OnUiAsync(async () =>
+                        {
+                            var visibleWin = new Form
+                            {
+                                Text = $"「{host}」需要完成登录或安全验证，完成后将自动关闭",
+                                ShowInTaskbar = true,
+                                FormBorderStyle = FormBorderStyle.Sizable,
+                                StartPosition = FormStartPosition.CenterParent,
+                                Size = new Size(1024, 720),
+                                BackColor = Color.FromArgb(14, 16, 21)
+                            };
+                            var visWv = new WebView2 { Dock = DockStyle.Fill };
+                            visibleWin.Controls.Add(visWv);
+                            var oldHidden = hiddenForm;
+                            hiddenForm = visibleWin;
+                            wv = visWv;
+                            ShowModalBrowserWindow(visibleWin);
+                            try { oldHidden?.Close(); oldHidden?.Dispose(); } catch { }
+                            var solverDir2 = Path.Combine(_paths.WebViewUserData, "cf_solver");
+                            var opts2 = new CoreWebView2EnvironmentOptions(string.IsNullOrWhiteSpace(proxyUrl)
+                                ? "--disk-cache-size=33554432 --media-cache-size=16777216"
+                                : $"--proxy-server={proxyUrl} --disk-cache-size=33554432 --media-cache-size=16777216");
+                            var env2 = await CoreWebView2Environment.CreateAsync(null, solverDir2, opts2);
+                            await visWv.EnsureCoreWebView2Async(env2);
+                            if (!string.IsNullOrWhiteSpace(customUa)) visWv.CoreWebView2.Settings.UserAgent = customUa;
+                            visWv.CoreWebView2.NavigationCompleted += (_, _) => { navDone = true; };
+                            visWv.Source = uri;
+                            return true;
+                        }).ConfigureAwait(false);
+                    }
+                }
                 if (navDone && !string.IsNullOrWhiteSpace(failureExpr))
                 {
                     var failRaw = await OnUiAsync(() => wv.CoreWebView2.ExecuteScriptAsync($"(() => ({failureExpr}))()")).ConfigureAwait(false);
                     bool isFail = failRaw == "true" || (failRaw.StartsWith("\"") && failRaw.Length > 2 && failRaw != "\"null\"" && failRaw != "\"undefined\"");
                     if (isFail)
-                        throw new InvalidOperationException("WBX_BROWSER:" + JsonSerializer.Serialize(new { code = "BROWSER_REJECTED", message = "网页验证未通过" }));
+                        throw new InvalidOperationException("MHT_BROWSER:" + JsonSerializer.Serialize(new { code = "BROWSER_REJECTED", message = "网页验证未通过" }));
                 }
 
                 bool ok = string.IsNullOrWhiteSpace(successExpr)
@@ -462,7 +640,10 @@ public sealed class HostBridge : IDisposable
                     }).ConfigureAwait(false);
 
                     if (!string.IsNullOrWhiteSpace(snapshot.cookieStr) && !string.IsNullOrEmpty(host))
+                    {
                         _cfCookies[host] = snapshot.cookieStr;
+                        SaveSpaceCookies();
+                    }
 
                     string html = "";
                     try { html = JsonSerializer.Deserialize<string>(snapshot.htmlRaw) ?? ""; } catch { }
@@ -491,7 +672,7 @@ public sealed class HostBridge : IDisposable
                 await Task.Delay(400).ConfigureAwait(false);
             }
 
-            throw new TimeoutException("WBX_BROWSER:" + JsonSerializer.Serialize(new { code = "TIMEOUT", message = "网页验证超时" }));
+            throw new TimeoutException("MHT_BROWSER:" + JsonSerializer.Serialize(new { code = "TIMEOUT", message = "网页验证超时" }));
         }
         finally
         {
@@ -577,7 +758,7 @@ public sealed class HostBridge : IDisposable
 
             await OnUiAsync(async () =>
             {
-                hiddenForm = new Form
+                hiddenForm = new HiddenToolForm
                 {
                     ShowInTaskbar = false,
                     Opacity = 0,
@@ -592,9 +773,10 @@ public sealed class HostBridge : IDisposable
 
                 var solverDir = Path.Combine(_paths.WebViewUserData, "cf_solver");
                 Directory.CreateDirectory(solverDir);
-                CoreWebView2EnvironmentOptions? opts = string.IsNullOrWhiteSpace(proxyUrl)
-                    ? null
-                    : new CoreWebView2EnvironmentOptions($"--proxy-server={proxyUrl}");
+                var solverArgs = string.IsNullOrWhiteSpace(proxyUrl)
+                    ? "--disk-cache-size=33554432 --media-cache-size=16777216"
+                    : $"--proxy-server={proxyUrl} --disk-cache-size=33554432 --media-cache-size=16777216";
+                var opts = new CoreWebView2EnvironmentOptions(solverArgs);
                 var env = await CoreWebView2Environment.CreateAsync(null, solverDir, opts);
                 await wv.EnsureCoreWebView2Async(env);
                 wv.CoreWebView2.NavigationCompleted += (_, _) => { navDone = true; };
@@ -606,14 +788,16 @@ public sealed class HostBridge : IDisposable
             await tcs.Task.ConfigureAwait(false);
 
             string? cookieHeader = null;
-            for (int i = 0; i < 20; i++)
+            bool promotedChallenge = false;
+            int maxChecks = 20;
+            for (int i = 0; i < maxChecks; i++)
             {
                 await Task.Delay(500).ConfigureAwait(false);
                 if (hiddenForm == null || hiddenForm.IsDisposed || wv == null) break;
 
                 var check = await OnUiAsync(async () =>
                 {
-                    if (wv?.CoreWebView2 == null) return (done: false, cookies: (string?)null, html: (string?)null);
+                    if (wv?.CoreWebView2 == null) return (done: false, challenging: false, cookies: (string?)null, html: (string?)null);
                     var title = wv.CoreWebView2.DocumentTitle ?? "";
                     bool challenging = title.Contains("Just a moment", StringComparison.OrdinalIgnoreCase)
                         || title.Contains("Attention Required", StringComparison.OrdinalIgnoreCase)
@@ -627,9 +811,9 @@ public sealed class HostBridge : IDisposable
                         var htmlRaw = await wv.CoreWebView2.ExecuteScriptAsync("document.documentElement ? document.documentElement.outerHTML : ''");
                         string htmlStr = "";
                         try { htmlStr = JsonSerializer.Deserialize<string>(htmlRaw) ?? ""; } catch { }
-                        return (done: !challenging && (htmlStr.Length > 200 || !string.IsNullOrWhiteSpace(joined)), cookies: joined, html: htmlStr);
+                        return (done: !challenging && (htmlStr.Length > 200 || !string.IsNullOrWhiteSpace(joined)), challenging, cookies: joined, html: htmlStr);
                     }
-                    return (done: false, cookies: (string?)null, html: (string?)null);
+                    return (done: false, challenging, cookies: (string?)null, html: (string?)null);
                 }).ConfigureAwait(false);
 
                 if (check.done)
@@ -638,6 +822,40 @@ public sealed class HostBridge : IDisposable
                     if (!string.IsNullOrWhiteSpace(check.html))
                         _cfLastHtml[host] = check.html;
                     break;
+                }
+
+                if (!promotedChallenge && i >= 7 && check.challenging)
+                {
+                    promotedChallenge = true;
+                    maxChecks = 60;
+                    await OnUiAsync(async () =>
+                    {
+                        var visibleWin = new Form
+                        {
+                            Text = $"「{host}」需要完成安全验证，通过后将自动关闭",
+                            ShowInTaskbar = true,
+                            FormBorderStyle = FormBorderStyle.Sizable,
+                            StartPosition = FormStartPosition.CenterParent,
+                            Size = new Size(920, 640),
+                            BackColor = Color.FromArgb(14, 16, 21)
+                        };
+                        var visWv = new WebView2 { Dock = DockStyle.Fill };
+                        visibleWin.Controls.Add(visWv);
+                        var oldHidden = hiddenForm;
+                        hiddenForm = visibleWin;
+                        wv = visWv;
+                        ShowModalBrowserWindow(visibleWin);
+                        try { oldHidden?.Close(); oldHidden?.Dispose(); } catch { }
+                        var solverDir2 = Path.Combine(_paths.WebViewUserData, "cf_solver");
+                        var opts2 = new CoreWebView2EnvironmentOptions(string.IsNullOrWhiteSpace(proxyUrl)
+                            ? "--disk-cache-size=33554432 --media-cache-size=16777216"
+                            : $"--proxy-server={proxyUrl} --disk-cache-size=33554432 --media-cache-size=16777216");
+                        var env2 = await CoreWebView2Environment.CreateAsync(null, solverDir2, opts2);
+                        await visWv.EnsureCoreWebView2Async(env2);
+                        visWv.CoreWebView2.NavigationCompleted += (_, _) => { navDone = true; };
+                        visWv.Source = new Uri(url);
+                        return true;
+                    }).ConfigureAwait(false);
                 }
             }
 
@@ -733,22 +951,6 @@ public sealed class HostBridge : IDisposable
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSec));
             using var req = new HttpRequestMessage(new HttpMethod(methodStr.ToUpperInvariant()), url);
 
-            foreach (var (name, val) in reqHeaders)
-            {
-                if (name.Equals("Cookie", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(extraCookie))
-                    req.Headers.TryAddWithoutValidation(name, $"{val}; {extraCookie}");
-                else
-                    req.Headers.TryAddWithoutValidation(name, val);
-            }
-            if (!reqHeaders.Any(h => h.Name.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)))
-                req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-            if (!reqHeaders.Any(h => h.Name.Equals("Accept-Language", StringComparison.OrdinalIgnoreCase)))
-                req.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
-            if (!reqHeaders.Any(h => h.Name.Equals("Accept", StringComparison.OrdinalIgnoreCase)))
-                req.Headers.TryAddWithoutValidation("Accept", "*/*");
-            if (!hasExplicitCookie && !string.IsNullOrEmpty(extraCookie))
-                req.Headers.TryAddWithoutValidation("Cookie", extraCookie);
-
             if (rawBodyBytes != null)
             {
                 req.Content = new ByteArrayContent(rawBodyBytes);
@@ -762,6 +964,27 @@ public sealed class HostBridge : IDisposable
                 req.Content = new ByteArrayContent(bodyBytes);
                 req.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
             }
+
+            foreach (var (name, val) in reqHeaders)
+            {
+                if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
+                if (name.Equals("Cookie", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(extraCookie))
+                {
+                    req.Headers.TryAddWithoutValidation(name, $"{val}; {extraCookie}");
+                }
+                else if (!req.Headers.TryAddWithoutValidation(name, val) && req.Content != null)
+                {
+                    req.Content.Headers.TryAddWithoutValidation(name, val);
+                }
+            }
+            if (!reqHeaders.Any(h => h.Name.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)))
+                req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            if (!reqHeaders.Any(h => h.Name.Equals("Accept-Language", StringComparison.OrdinalIgnoreCase)))
+                req.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+            if (!reqHeaders.Any(h => h.Name.Equals("Accept", StringComparison.OrdinalIgnoreCase)))
+                req.Headers.TryAddWithoutValidation("Accept", "*/*");
+            if (!hasExplicitCookie && !string.IsNullOrEmpty(extraCookie))
+                req.Headers.TryAddWithoutValidation("Cookie", extraCookie);
 
             HttpClient client = _http;
             HttpClient? customClient = null;
@@ -1061,12 +1284,173 @@ public sealed class HostBridge : IDisposable
     {
         var space = p.GetProperty("space").GetString() ?? "primary";
         _paths.SwitchSpace(space);
+        LoadSpaceCookies();
         return new
         {
             space = _paths.ActiveSpace,
             dataDir = _paths.GetSpaceDir(),
             downloadDir = _paths.GetDownloadsDir()
         };
+    }
+
+    private string SiteCookiesPath => Path.Combine(_paths.GetSpaceDir(), "site_cookies.json");
+
+    private void LoadSpaceCookies()
+    {
+        _cfCookies.Clear();
+        try
+        {
+            if (File.Exists(SiteCookiesPath))
+            {
+                var map = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(SiteCookiesPath, Encoding.UTF8));
+                if (map != null)
+                {
+                    foreach (var kv in map)
+                    {
+                        if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                            _cfCookies[kv.Key] = kv.Value;
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void SaveSpaceCookies()
+    {
+        try
+        {
+            var snap = _cfCookies.ToDictionary(k => k.Key, v => v.Value);
+            File.WriteAllText(SiteCookiesPath, JsonSerializer.Serialize(snap), Encoding.UTF8);
+        }
+        catch { }
+    }
+
+    private async Task<object> HandleInteractiveLoginAsync(JsonElement p)
+    {
+        var url = p.TryGetProperty("url", out var uEl) ? (uEl.GetString() ?? "") : "";
+        var title = p.TryGetProperty("title", out var tEl) ? (tEl.GetString() ?? "账号登录") : "账号登录";
+        var proxyUrl = p.TryGetProperty("proxyUrl", out var pEl) && pEl.ValueKind == JsonValueKind.String ? pEl.GetString() : null;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return new { ok = false, message = "无效的登录网址" };
+        }
+
+        var doneTcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await OnUiAsync(async () =>
+        {
+            var darkBg = Color.FromArgb(14, 16, 21);
+            var win = new Form
+            {
+                Text = $"{title} · 登录同步 Cookie",
+                Width = 1040,
+                Height = 740,
+                BackColor = darkBg,
+                StartPosition = FormStartPosition.CenterParent
+            };
+            var bar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 48,
+                BackColor = Color.FromArgb(22, 26, 36),
+                Padding = new Padding(14, 8, 14, 8)
+            };
+            var tip = new Label
+            {
+                Text = "请在下方网页完成登录（支持账号密码、扫码或人机验证），完成后点击右侧按钮同步状态",
+                ForeColor = Color.FromArgb(195, 204, 224),
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Microsoft YaHei UI", 9.5f)
+            };
+            var syncBtn = new Button
+            {
+                Text = "完成登录并同步 Cookie",
+                Dock = DockStyle.Right,
+                Width = 186,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(167, 139, 250),
+                ForeColor = Color.FromArgb(26, 16, 51),
+                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            syncBtn.FlatAppearance.BorderSize = 0;
+            bar.Controls.Add(tip);
+            bar.Controls.Add(syncBtn);
+
+            var wv = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = darkBg };
+            win.Controls.Add(wv);
+            win.Controls.Add(bar);
+
+            bool completed = false;
+            syncBtn.Click += async (_, _) =>
+            {
+                try
+                {
+                    if (wv.CoreWebView2 == null) return;
+                    var curUrl = wv.CoreWebView2.Source ?? url;
+                    var curUri = Uri.TryCreate(curUrl, UriKind.Absolute, out var cu) ? cu : uri;
+                    var list = await wv.CoreWebView2.CookieManager.GetCookiesAsync(curUrl);
+                    var cookieStr = string.Join("; ", list.Select(c => $"{c.Name}={c.Value}"));
+                    var host = curUri.Host;
+                    if (!string.IsNullOrWhiteSpace(cookieStr) && !string.IsNullOrEmpty(host))
+                    {
+                        _cfCookies[host] = cookieStr;
+                        if (!string.Equals(uri.Host, host, StringComparison.OrdinalIgnoreCase))
+                            _cfCookies[uri.Host] = cookieStr;
+                        SaveSpaceCookies();
+                    }
+                    completed = true;
+                    doneTcs.TrySetResult(new
+                    {
+                        ok = true,
+                        url = curUrl,
+                        host,
+                        cookieCount = list.Count,
+                        cookieHeader = cookieStr
+                    });
+                    win.Close();
+                }
+                catch (Exception ex)
+                {
+                    doneTcs.TrySetResult(new { ok = false, message = ex.Message });
+                    win.Close();
+                }
+            };
+
+            win.FormClosed += (_, _) =>
+            {
+                if (!completed)
+                    doneTcs.TrySetResult(new { ok = false, cancelled = true });
+            };
+
+            ShowModalBrowserWindow(win);
+            try
+            {
+                var loginDir = Path.Combine(_paths.WebViewUserData, "login_sessions");
+                Directory.CreateDirectory(loginDir);
+                var args = string.IsNullOrWhiteSpace(proxyUrl)
+                    ? "--disk-cache-size=33554432 --media-cache-size=16777216"
+                    : $"--proxy-server={proxyUrl} --disk-cache-size=33554432 --media-cache-size=16777216";
+                var env = await CoreWebView2Environment.CreateAsync(null, loginDir, new CoreWebView2EnvironmentOptions(args));
+                await wv.EnsureCoreWebView2Async(env);
+                if (!win.IsDisposed)
+                    wv.Source = uri;
+            }
+            catch (Exception ex)
+            {
+                if (!completed)
+                {
+                    completed = true;
+                    doneTcs.TrySetResult(new { ok = false, message = ex.Message });
+                    if (!win.IsDisposed) win.Close();
+                }
+            }
+            return true;
+        }).ConfigureAwait(false);
+
+        return await doneTcs.Task.ConfigureAwait(false);
     }
 
     private object StorageSetDownloadDir(JsonElement p)
@@ -1112,11 +1496,16 @@ public sealed class HostBridge : IDisposable
             Multiselect = p.TryGetProperty("multi", out var m) && m.GetBoolean()
         };
         if (dlg.ShowDialog() != DialogResult.OK) return null;
-        var results = dlg.FileNames.Select(path => new
+        var results = dlg.FileNames.Select(path =>
         {
-            path,
-            name = Path.GetFileName(path),
-            content = File.ReadAllText(path, Encoding.UTF8)
+            var rawBytes = File.ReadAllBytes(path);
+            bool isMhtBin = rawBytes.Length >= 4 && rawBytes[0] == 0x4D && rawBytes[1] == 0x48 && rawBytes[2] == 0x54 && rawBytes[3] == 0x33;
+            return new
+            {
+                path,
+                name = Path.GetFileName(path),
+                content = isMhtBin ? "MHTJS3." + Convert.ToBase64String(rawBytes) : Encoding.UTF8.GetString(rawBytes)
+            };
         }).ToList();
         return results;
     }
@@ -1138,16 +1527,44 @@ public sealed class HostBridge : IDisposable
     }
 
     // --- Downloads ---
+    private static void ApplyDownloadHeaders(HttpRequestMessage req, Dictionary<string, string>? headers)
+    {
+        bool hasUa = false;
+        if (headers != null)
+        {
+            foreach (var kv in headers)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Key) || string.IsNullOrWhiteSpace(kv.Value)) continue;
+                if (kv.Key.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)) hasUa = true;
+                req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+            }
+        }
+        if (!hasUa)
+        {
+            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        }
+    }
+
     private object StartDownload(JsonElement p)
     {
         var id = Guid.NewGuid().ToString("N")[..12];
         var title = p.GetProperty("title").GetString() ?? "video";
-        var url = p.GetProperty("url").GetString() ?? "";
+        var seriesTitle = p.TryGetProperty("seriesTitle", out var st) ? st.GetString() ?? "" : "";
+        var episodeTitle = p.TryGetProperty("episodeTitle", out var et) ? et.GetString() ?? "" : "";
+        var url = p.TryGetProperty("url", out var uEl) ? uEl.GetString() ?? "" : "";
+        var manifest = p.TryGetProperty("manifest", out var mfEl) ? mfEl.GetString() : null;
+        var baseUrl = p.TryGetProperty("baseUrl", out var buEl) ? buEl.GetString() : null;
         var poster = p.TryGetProperty("poster", out var po) ? po.GetString() ?? "" : "";
-        var safeTitle = string.Concat(title.Split(Path.GetInvalidFileNameChars()));
-        var isM3u8 = url.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
+
+        var dlDir = _paths.GetDownloadsDir();
+        Directory.CreateDirectory(dlDir);
+        var safeTitle = string.Concat(title.Split(Path.GetInvalidFileNameChars())).Trim().TrimEnd('.');
+        if (string.IsNullOrWhiteSpace(safeTitle)) safeTitle = "video";
+        if (safeTitle.Length > 90) safeTitle = safeTitle[..90].TrimEnd();
+
+        var isM3u8 = !string.IsNullOrWhiteSpace(manifest) || url.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
         var ext = isM3u8 ? ".ts" : (url.Contains(".mp3", StringComparison.OrdinalIgnoreCase) ? ".mp3" : ".mp4");
-        var filePath = Path.Combine(_paths.GetDownloadsDir(), $"{safeTitle}_{id[..6]}{ext}");
+        var filePath = Path.Combine(dlDir, $"{safeTitle}_{id[..6]}{ext}");
 
         Dictionary<string, string>? headers = null;
         if (p.TryGetProperty("headers", out var hdrEl) && hdrEl.ValueKind == JsonValueKind.Object)
@@ -1160,87 +1577,141 @@ public sealed class HostBridge : IDisposable
             }
         }
 
-        var entry = new DownloadEntry { Id = id, Title = title, Url = url, FilePath = filePath, Poster = poster, Headers = headers };
+        var entry = new DownloadEntry
+        {
+            Id = id,
+            Title = title,
+            SeriesTitle = seriesTitle,
+            EpisodeTitle = episodeTitle,
+            Url = url,
+            Manifest = manifest,
+            BaseUrl = baseUrl,
+            FilePath = filePath,
+            Poster = poster,
+            Headers = headers,
+            Status = "queued"
+        };
         _downloads[id] = entry;
+        EnqueueDownloadWorker(entry);
+        return SerializeDownload(entry);
+    }
+
+    private void EnqueueDownloadWorker(DownloadEntry entry)
+    {
+        entry.Status = "queued";
+        entry.Error = null;
+        entry.SpeedBytesPerSec = 0;
+        SendEvent("download.progress", SerializeDownload(entry));
 
         _ = Task.Run(async () =>
         {
+            bool acquired = false;
             try
             {
-                if (isM3u8)
+                await _downloadQueueSem.WaitAsync(entry.Cts.Token).ConfigureAwait(false);
+                acquired = true;
+
+                entry.Status = "downloading";
+                entry.SpeedBytesPerSec = 0;
+                SendEvent("download.progress", SerializeDownload(entry));
+
+                if (!string.IsNullOrWhiteSpace(entry.Manifest))
+                {
+                    await DownloadM3u8SegmentsAsync(entry, entry.Manifest, string.IsNullOrWhiteSpace(entry.BaseUrl) ? entry.Url : entry.BaseUrl!).ConfigureAwait(false);
+                }
+                else if (entry.Url.Contains(".m3u8", StringComparison.OrdinalIgnoreCase))
                 {
                     await DownloadM3u8Async(entry).ConfigureAwait(false);
                 }
                 else
                 {
-                    using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                    if (entry.Headers != null)
-                        foreach (var kv in entry.Headers) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
-                    using var res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, entry.Cts.Token).ConfigureAwait(false);
+                    using var req = new HttpRequestMessage(HttpMethod.Get, entry.Url);
+                    ApplyDownloadHeaders(req, entry.Headers);
+                    using var hdrCts = CancellationTokenSource.CreateLinkedTokenSource(entry.Cts.Token);
+                    hdrCts.CancelAfter(TimeSpan.FromSeconds(25));
+                    using var res = await _downloadHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, hdrCts.Token).ConfigureAwait(false);
                     res.EnsureSuccessStatusCode();
                     var ct = res.Content.Headers.ContentType?.MediaType ?? "";
                     if (ct.Contains("mpegurl", StringComparison.OrdinalIgnoreCase))
                     {
                         var text = await res.Content.ReadAsStringAsync(entry.Cts.Token).ConfigureAwait(false);
-                        await DownloadM3u8SegmentsAsync(entry, text, url).ConfigureAwait(false);
+                        await DownloadM3u8SegmentsAsync(entry, text, entry.Url).ConfigureAwait(false);
                     }
                     else
                     {
                         entry.TotalBytes = res.Content.Headers.ContentLength ?? 0;
+                        entry.ReceivedBytes = 0;
                         await using var stream = await res.Content.ReadAsStreamAsync(entry.Cts.Token).ConfigureAwait(false);
-                        await using var fs = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.Read);
+                        await using var fs = new FileStream(entry.FilePath, FileMode.Create, FileAccess.Write, FileShare.Read);
                         var buf = new byte[65536];
                         int read;
-                        long lastNotify = 0;
+                        var sw = Stopwatch.StartNew();
+                        long lastNotifyMs = 0;
+                        long lastBytes = 0;
                         while ((read = await stream.ReadAsync(buf, entry.Cts.Token).ConfigureAwait(false)) > 0)
                         {
                             await fs.WriteAsync(buf.AsMemory(0, read), entry.Cts.Token).ConfigureAwait(false);
                             entry.ReceivedBytes += read;
-                            if (entry.ReceivedBytes - lastNotify > 262144)
+                            var elapsedMs = sw.ElapsedMilliseconds;
+                            if (elapsedMs - lastNotifyMs >= 350)
                             {
-                                lastNotify = entry.ReceivedBytes;
+                                var dtMs = Math.Max(1, elapsedMs - lastNotifyMs);
+                                entry.SpeedBytesPerSec = (entry.ReceivedBytes - lastBytes) * 1000 / dtMs;
+                                lastBytes = entry.ReceivedBytes;
+                                lastNotifyMs = elapsedMs;
                                 SendEvent("download.progress", SerializeDownload(entry));
                             }
                         }
                     }
                 }
+
+                entry.SpeedBytesPerSec = 0;
+                if (entry.TotalBytes <= 0) entry.TotalBytes = entry.ReceivedBytes;
                 entry.Status = "completed";
                 SendEvent("download.progress", SerializeDownload(entry));
             }
             catch (OperationCanceledException)
             {
-                entry.Status = "cancelled";
+                entry.SpeedBytesPerSec = 0;
+                if (entry.Status != "paused")
+                    entry.Status = "cancelled";
                 SendEvent("download.progress", SerializeDownload(entry));
             }
             catch (Exception ex)
             {
+                entry.SpeedBytesPerSec = 0;
                 entry.Status = "failed";
                 entry.Error = ex.Message;
                 SendEvent("download.progress", SerializeDownload(entry));
             }
+            finally
+            {
+                entry.SpeedBytesPerSec = 0;
+                if (acquired) _downloadQueueSem.Release();
+            }
         });
-
-        return SerializeDownload(entry);
     }
 
     private async Task<string> DownloadTextWithHeadersAsync(string url, Dictionary<string, string>? headers, CancellationToken ct)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        if (headers != null)
-            foreach (var kv in headers) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
-        using var res = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        ApplyDownloadHeaders(req, headers);
+        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        reqCts.CancelAfter(TimeSpan.FromSeconds(25));
+        using var res = await _downloadHttp.SendAsync(req, reqCts.Token).ConfigureAwait(false);
         res.EnsureSuccessStatusCode();
-        return await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        return await res.Content.ReadAsStringAsync(reqCts.Token).ConfigureAwait(false);
     }
 
     private async Task<byte[]> DownloadBytesWithHeadersAsync(string url, Dictionary<string, string>? headers, CancellationToken ct)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        if (headers != null)
-            foreach (var kv in headers) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
-        using var res = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        ApplyDownloadHeaders(req, headers);
+        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        reqCts.CancelAfter(TimeSpan.FromSeconds(25));
+        using var res = await _downloadHttp.SendAsync(req, reqCts.Token).ConfigureAwait(false);
         res.EnsureSuccessStatusCode();
-        return await res.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        return await res.Content.ReadAsByteArrayAsync(reqCts.Token).ConfigureAwait(false);
     }
 
     private async Task DownloadM3u8Async(DownloadEntry entry)
@@ -1254,7 +1725,7 @@ public sealed class HostBridge : IDisposable
         var baseUri = new Uri(baseUrl);
         var lines = manifest.Replace("\r\n", "\n").Split('\n').Select(l => l.Trim()).Where(l => !string.IsNullOrEmpty(l)).ToList();
 
-        // If master playlist, pick first variant stream
+        // If master playlist, pick highest-bandwidth variant or first variant stream
         var variant = lines.FirstOrDefault(l => !l.StartsWith("#") && l.Contains(".m3u8", StringComparison.OrdinalIgnoreCase));
         if (variant != null && Uri.TryCreate(baseUri, variant, out var subUri))
         {
@@ -1264,6 +1735,16 @@ public sealed class HostBridge : IDisposable
         }
 
         var segUrls = lines.Where(l => !l.StartsWith("#")).Select(l => Uri.TryCreate(baseUri, l, out var u) ? u.ToString() : l).ToList();
+        if (segUrls.Count == 0)
+            throw new InvalidOperationException("M3U8 分片列表为空");
+
+        long mediaSeq = 0;
+        var seqLine = lines.FirstOrDefault(l => l.StartsWith("#EXT-X-MEDIA-SEQUENCE:", StringComparison.OrdinalIgnoreCase));
+        if (seqLine != null)
+        {
+            _ = long.TryParse(seqLine["#EXT-X-MEDIA-SEQUENCE:".Length..].Trim(), out mediaSeq);
+        }
+
         byte[]? aesKey = null;
         byte[]? aesIv = null;
         var keyLine = lines.FirstOrDefault(l => l.StartsWith("#EXT-X-KEY:", StringComparison.OrdinalIgnoreCase) && l.Contains("AES-128", StringComparison.OrdinalIgnoreCase));
@@ -1285,27 +1766,90 @@ public sealed class HostBridge : IDisposable
             }
         }
 
-        await using var fs = new FileStream(entry.FilePath, FileMode.Create, FileAccess.Write, FileShare.Read);
-        for (int i = 0; i < segUrls.Count; i++)
+        entry.TotalSegments = segUrls.Count;
+        entry.DoneSegments = 0;
+        entry.ReceivedBytes = 0;
+        entry.TotalBytes = 0;
+        SendEvent("download.progress", SerializeDownload(entry));
+
+        async Task<byte[]> FetchAndDecryptSegmentAsync(int segIdx)
         {
-            entry.Cts.Token.ThrowIfCancellationRequested();
-            var bytes = await DownloadBytesWithHeadersAsync(segUrls[i], entry.Headers, entry.Cts.Token).ConfigureAwait(false);
+            byte[] raw;
+            try
+            {
+                raw = await DownloadBytesWithHeadersAsync(segUrls[segIdx], entry.Headers, entry.Cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch
+            {
+                await Task.Delay(400, entry.Cts.Token).ConfigureAwait(false);
+                raw = await DownloadBytesWithHeadersAsync(segUrls[segIdx], entry.Headers, entry.Cts.Token).ConfigureAwait(false);
+            }
+
             if (aesKey != null && aesKey.Length == 16)
             {
+                byte[] iv;
+                if (aesIv != null && aesIv.Length == 16)
+                {
+                    iv = aesIv;
+                }
+                else
+                {
+                    iv = new byte[16];
+                    var seqBytes = BitConverter.GetBytes(mediaSeq + segIdx);
+                    if (BitConverter.IsLittleEndian) Array.Reverse(seqBytes);
+                    Buffer.BlockCopy(seqBytes, 0, iv, 8, 8);
+                }
                 using var aes = Aes.Create();
                 aes.Key = aesKey;
-                aes.IV = aesIv ?? new byte[16];
+                aes.IV = iv;
                 aes.Mode = CipherMode.CBC;
                 aes.Padding = PaddingMode.PKCS7;
                 using var dec = aes.CreateDecryptor();
-                bytes = dec.TransformFinalBlock(bytes, 0, bytes.Length);
+                raw = dec.TransformFinalBlock(raw, 0, raw.Length);
             }
+            return raw;
+        }
+
+        await using var fs = new FileStream(entry.FilePath, FileMode.Create, FileAccess.Write, FileShare.Read);
+        const int MaxConcurrency = 6;
+        var window = new Queue<Task<byte[]>>(MaxConcurrency);
+        int nextStart = 0;
+        int initialCount = Math.Min(MaxConcurrency, segUrls.Count);
+        for (int k = 0; k < initialCount; k++)
+        {
+            window.Enqueue(FetchAndDecryptSegmentAsync(nextStart++));
+        }
+
+        var sw = Stopwatch.StartNew();
+        long lastNotifyMs = 0;
+        long lastBytes = 0;
+
+        for (int i = 0; i < segUrls.Count; i++)
+        {
+            entry.Cts.Token.ThrowIfCancellationRequested();
+            var segTask = window.Dequeue();
+            if (nextStart < segUrls.Count)
+            {
+                window.Enqueue(FetchAndDecryptSegmentAsync(nextStart++));
+            }
+            var bytes = await segTask.ConfigureAwait(false);
             await fs.WriteAsync(bytes, entry.Cts.Token).ConfigureAwait(false);
             entry.ReceivedBytes += bytes.Length;
-            if (i % 5 == 0 || i == segUrls.Count - 1)
+            entry.DoneSegments = i + 1;
+
+            var elapsedMs = sw.ElapsedMilliseconds;
+            if (elapsedMs - lastNotifyMs >= 350 || i == segUrls.Count - 1)
+            {
+                var dtMs = Math.Max(1, elapsedMs - lastNotifyMs);
+                entry.SpeedBytesPerSec = (entry.ReceivedBytes - lastBytes) * 1000 / dtMs;
+                lastBytes = entry.ReceivedBytes;
+                lastNotifyMs = elapsedMs;
                 SendEvent("download.progress", SerializeDownload(entry));
+            }
         }
         entry.TotalBytes = entry.ReceivedBytes;
+        entry.SpeedBytesPerSec = 0;
     }
 
     private bool PauseDownload(JsonElement p)
@@ -1313,8 +1857,9 @@ public sealed class HostBridge : IDisposable
         var id = p.GetProperty("id").GetString() ?? "";
         if (_downloads.TryGetValue(id, out var e))
         {
-            e.Cts.Cancel();
             e.Status = "paused";
+            e.SpeedBytesPerSec = 0;
+            e.Cts.Cancel();
             SendEvent("download.progress", SerializeDownload(e));
             return true;
         }
@@ -1325,32 +1870,12 @@ public sealed class HostBridge : IDisposable
     {
         var id = p.GetProperty("id").GetString() ?? "";
         if (!_downloads.TryGetValue(id, out var old)) return null;
+        if (old.Status is "downloading" or "queued") return SerializeDownload(old);
         old.Cts = new CancellationTokenSource();
-        old.Status = "downloading";
-        old.Error = null;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                if (old.Url.Contains(".m3u8", StringComparison.OrdinalIgnoreCase))
-                    await DownloadM3u8Async(old).ConfigureAwait(false);
-                else
-                {
-                    var bytes = await DownloadBytesWithHeadersAsync(old.Url, old.Headers, old.Cts.Token).ConfigureAwait(false);
-                    await File.WriteAllBytesAsync(old.FilePath, bytes, old.Cts.Token).ConfigureAwait(false);
-                    old.ReceivedBytes = bytes.Length;
-                    old.TotalBytes = bytes.Length;
-                }
-                old.Status = "completed";
-                SendEvent("download.progress", SerializeDownload(old));
-            }
-            catch (Exception ex)
-            {
-                old.Status = "failed";
-                old.Error = ex.Message;
-                SendEvent("download.progress", SerializeDownload(old));
-            }
-        });
+        old.ReceivedBytes = 0;
+        old.DoneSegments = 0;
+        old.TotalSegments = 0;
+        EnqueueDownloadWorker(old);
         return SerializeDownload(old);
     }
 
@@ -1374,10 +1899,17 @@ public sealed class HostBridge : IDisposable
             if (ext is not (".mp4" or ".ts" or ".mkv" or ".mp3" or ".m4a")) continue;
             var fi = new FileInfo(f);
             var id = Guid.NewGuid().ToString("N")[..12];
+            var rawName = Path.GetFileNameWithoutExtension(f);
+            var cleanName = System.Text.RegularExpressions.Regex.Replace(rawName, "_[0-9a-fA-F]{6}$", "");
+            var sepIdx = cleanName.LastIndexOf('_');
+            var seriesTitle = sepIdx > 0 ? cleanName[..sepIdx] : "";
+            var epTitle = sepIdx > 0 ? cleanName[(sepIdx + 1)..] : cleanName;
             _downloads[id] = new DownloadEntry
             {
                 Id = id,
-                Title = Path.GetFileNameWithoutExtension(f),
+                Title = cleanName,
+                SeriesTitle = seriesTitle,
+                EpisodeTitle = epTitle,
                 Url = "",
                 FilePath = f,
                 Status = "completed",
@@ -1396,6 +1928,10 @@ public sealed class HostBridge : IDisposable
         var hwdec = !p.TryGetProperty("hwdec", out var hw) || hw.GetBoolean();
         var isLive = p.TryGetProperty("isLive", out var lv) && lv.GetBoolean();
         double startSec = p.TryGetProperty("startSec", out var ss) ? ss.GetDouble() : 0;
+        var voMode = p.TryGetProperty("voMode", out var vm) ? (vm.GetString() ?? "auto") : "auto";
+        var preferDedicated = !p.TryGetProperty("preferDedicatedGpu", out var pd) || pd.GetBoolean();
+        var decryptionKey = p.TryGetProperty("decryptionKey", out var dk) ? dk.GetString() : null;
+        var audioUrl = p.TryGetProperty("audioUrl", out var au) ? au.GetString() : null;
         Dictionary<string, string>? hdrs = null;
         if (p.TryGetProperty("headers", out var hEl) && hEl.ValueKind == JsonValueKind.Object)
         {
@@ -1406,7 +1942,7 @@ public sealed class HostBridge : IDisposable
 
         var hwnd = OnUi(() =>
         {
-            if (_mpvPanel.Dock != DockStyle.None || _mpvPanel.Width <= 0 || _mpvPanel.Height <= 0)
+            if (_mpvPanel.Dock != DockStyle.Fill)
                 _mpvPanel.Dock = DockStyle.Fill;
             _mpvPanel.Visible = true;
             _mpvPanel.BringToFront();
@@ -1414,7 +1950,7 @@ public sealed class HostBridge : IDisposable
             return _mpvPanel.Handle;
         });
 
-        var played = await Task.Run(() => _mpv.Play(hwnd, url, hdrs, hwdec, startSec, isLive)).ConfigureAwait(false);
+        var played = await Task.Run(() => _mpv.Play(hwnd, url, hdrs, hwdec, startSec, isLive, voMode, preferDedicated, decryptionKey, audioUrl)).ConfigureAwait(false);
         return OnUi(() =>
         {
             try
@@ -1430,44 +1966,169 @@ public sealed class HostBridge : IDisposable
     private void EnsureMpvOverlay()
     {
         if (_mpvOverlay != null) return;
-        _mpvOverlay = new MpvOverlayWindow(_form, (action, value) => SendEvent("mpv.action", new { action, value }));
+        _mpvOverlay = new MpvOverlayWindow(_form, (action, value) =>
+        {
+            if (action == "exitPip")
+            {
+                OnUi(() =>
+                {
+                    (_form as MainForm)?.SetMiniPip(false);
+                    _mpvOverlay?.SetMiniPipMode(false);
+                    SyncMpvOverlay();
+                    SendEvent("window.stateChanged", new
+                    {
+                        maximized = _form.WindowState == FormWindowState.Maximized,
+                        fullscreen = (_form as MainForm)?.IsFullscreen ?? false,
+                        topMost = false
+                    });
+                    return true;
+                });
+                return;
+            }
+            if (action == "escape" && _form is MainForm mfPip && mfPip.IsMiniPip)
+            {
+                OnUi(() =>
+                {
+                    mfPip.SetMiniPip(false);
+                    _mpvOverlay?.SetMiniPipMode(false);
+                    SyncMpvOverlay();
+                    SendEvent("window.stateChanged", new
+                    {
+                        maximized = _form.WindowState == FormWindowState.Maximized,
+                        fullscreen = mfPip.IsFullscreen,
+                        topMost = false
+                    });
+                    return true;
+                });
+                return;
+            }
+            if (action == "seekDelta" && value is double deltaSec)
+            {
+                _ = Task.Run(() => _mpv.SeekRelative(deltaSec));
+                SendEvent("mpv.action", new { action = "seekDeltaSynced", value = deltaSec });
+                return;
+            }
+            if (action == "seekExact" && value is double targetSec)
+            {
+                _ = Task.Run(() => _mpv.Seek(targetSec, true));
+                SendEvent("mpv.action", new { action = "seekSynced", value = targetSec });
+                return;
+            }
+            SendEvent("mpv.action", new { action, value });
+        });
     }
 
-    private void SyncMpvOverlay()
+    internal IntPtr GetOverlayHandleForSync()
+    {
+        if (_mpvOverlay == null || !_mpvPanel.Visible || !_mpvOverlay.IsVisible) return IntPtr.Zero;
+        return _mpvOverlay.GetHwnd();
+    }
+
+    internal void MarkOverlaySyncedBounds(Rectangle r) => _mpvOverlay?.MarkSyncedRect(r);
+
+    internal void BeginFullscreenOverlayTransition() => _mpvOverlay?.BeginFullscreenTransition();
+
+    internal void EndFullscreenOverlayTransition() => _mpvOverlay?.EndFullscreenTransition();
+
+    internal void SyncMpvOverlay()
     {
         if (_mpvOverlay == null) return;
+        if (_form is MainForm mf && mf.InFullscreenTransition) return;
         bool show = _mpvPanel.Visible && _form.Visible && _form.WindowState != FormWindowState.Minimized;
+        var isPip = (_form as MainForm)?.IsMiniPip ?? false;
+        _mpvOverlay.SetMiniPipMode(isPip);
         _mpvOverlay.SyncToTarget(_mpvPanel, show);
+    }
+
+    private static object GetGpuInfoJson()
+    {
+        var g = GpuDetector.Detect();
+        return new
+        {
+            gpus = g.Gpus,
+            hasNvidiaRtx = g.HasNvidiaRtx,
+            nvidiaAdapterName = g.NvidiaAdapterName,
+            hasDedicatedGpu = g.HasDedicatedGpu,
+            summary = g.Summary
+        };
+    }
+
+    private bool MpvSetVideoLayout(JsonElement p)
+    {
+        var fillMode = p.TryGetProperty("fillMode", out var fm) ? (fm.GetString() ?? "fit") : "fit";
+        var aspectOverride = p.TryGetProperty("aspectOverride", out var ao) ? (ao.GetString() ?? "auto") : "auto";
+        var zoom = p.TryGetProperty("zoom", out var zm) ? zm.GetDouble() : 0.0;
+        _mpv.SetVideoLayout(fillMode, aspectOverride, zoom);
+        return true;
+    }
+
+    private bool MpvSetVideoEq(JsonElement p)
+    {
+        int br = p.TryGetProperty("brightness", out var bEl) ? bEl.GetInt32() : 0;
+        int ct = p.TryGetProperty("contrast", out var cEl) ? cEl.GetInt32() : 0;
+        int st = p.TryGetProperty("saturation", out var sEl) ? sEl.GetInt32() : 0;
+        _mpv.SetVideoEq(br, ct, st);
+        return true;
     }
 
     private bool MpvSetBounds(JsonElement p)
     {
-        int x = p.TryGetProperty("x", out var xp) ? xp.GetInt32() : 0;
-        int y = p.TryGetProperty("y", out var yp) ? yp.GetInt32() : 0;
-        int w = p.TryGetProperty("width", out var wp) ? wp.GetInt32() : _webView.Width;
-        int h = p.TryGetProperty("height", out var hp) ? hp.GetInt32() : _webView.Height;
-        if (w <= 0 || h <= 0) return false;
-        _mpvPanel.Dock = DockStyle.None;
-        if (x <= 2 && y <= 2 && Math.Abs(w - _webView.Width) <= 4 && Math.Abs(h - _webView.Height) <= 4)
+        if (!((_form as MainForm)?.IsDrawerExpanded ?? false) && _mpvPanel.Dock != DockStyle.Fill)
+            _mpvPanel.Dock = DockStyle.Fill;
+        if (_mpvPanel.Visible)
         {
-            _mpvPanel.Bounds = _webView.Bounds;
+            _mpvPanel.BringToFront();
+            SyncMpvOverlay();
         }
-        else
+        return true;
+    }
+
+    private bool MpvSetEnhance(JsonElement p)
+    {
+        var preset = p.TryGetProperty("preset", out var pr) ? (pr.GetString() ?? "raw") : "raw";
+        var deband = p.TryGetProperty("deband", out var db) && db.GetBoolean();
+        var rtxHdr = p.TryGetProperty("rtxHdr", out var rh) && rh.GetBoolean();
+        var interpolation = p.TryGetProperty("interpolation", out var ip) && ip.GetBoolean();
+        _mpv.ApplyEnhance(preset, deband, rtxHdr, interpolation);
+        return true;
+    }
+
+    private bool MpvSetAudioEnhance(JsonElement p)
+    {
+        var mode = p.TryGetProperty("mode", out var m) ? (m.GetString() ?? "off") : "off";
+        var boost = p.TryGetProperty("boost", out var b) ? b.GetInt32() : 100;
+        var vol = p.TryGetProperty("volume", out var v) ? v.GetDouble() : 1.0;
+        _mpv.ApplyAudioEnhance(mode, boost, vol);
+        return true;
+    }
+
+    private string? PickLosslessScalingExe()
+    {
+        using var dlg = new OpenFileDialog
         {
-            _mpvPanel.SetBounds(_webView.Left + x, _webView.Top + y, w, h);
-        }
-        if (_mpvPanel.Visible) _mpvPanel.BringToFront();
-        SyncMpvOverlay();
+            Title = "选择 LosslessScaling.exe",
+            Filter = "LosslessScaling.exe|LosslessScaling.exe|可执行文件 (*.exe)|*.exe",
+            CheckFileExists = true
+        };
+        return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
+    }
+
+    private bool MpvStopLosslessScaling()
+    {
+        LosslessScalingService.StopIfActive(_form);
         return true;
     }
 
     private bool MpvSetVisible(JsonElement p)
     {
         bool vis = !p.TryGetProperty("visible", out var vp) || vp.GetBoolean();
+        (_form as MainForm)?.SetMpvPlaybackActive(vis);
         _mpvPanel.Visible = vis;
         if (vis) _mpvPanel.BringToFront();
         else _mpvPanel.SendToBack();
         SyncMpvOverlay();
+        if (vis && _mpvOverlay != null && _mpvOverlay.IsVisible)
+            _mpvOverlay.Focus();
         return true;
     }
 
@@ -1479,7 +2140,8 @@ public sealed class HostBridge : IDisposable
 
     private bool MpvSeekOffUi(JsonElement payload)
     {
-        _mpv.Seek(payload.GetProperty("seconds").GetDouble());
+        bool exact = payload.TryGetProperty("exact", out var ex) && ex.GetBoolean();
+        _mpv.Seek(payload.GetProperty("seconds").GetDouble(), exact);
         return true;
     }
 
@@ -1508,10 +2170,18 @@ public sealed class HostBridge : IDisposable
 
     private bool MpvHideAfterStop()
     {
+        LosslessScalingService.StopIfActive(_form);
         if (!_form.IsDisposed && _form.Visible) _form.Activate();
+        if (_form is MainForm mf)
+        {
+            mf.SetDrawerExpanded(false);
+            mf.SetMiniPip(false);
+            mf.SetMpvPlaybackActive(false);
+        }
         _mpvPanel.Visible = false;
         _mpvPanel.SendToBack();
         _webView.DefaultBackgroundColor = Color.FromArgb(14, 16, 21);
+        _mpvOverlay?.ResetSessionUi();
         SyncMpvOverlay();
         if (!_form.IsDisposed && _form.Visible) _form.Activate();
         return true;
@@ -1523,70 +2193,125 @@ public sealed class HostBridge : IDisposable
         return MpvHideAfterStop();
     }
 
-    private object CacheGetUsage()
+    private static long DirSizeBytes(string path)
     {
-        long totalBytes = 0;
-        var cacheDir = Path.Combine(_paths.WebViewUserData, "EBWebView", "Default", "Cache");
-        if (Directory.Exists(cacheDir))
-        {
-            foreach (var f in Directory.GetFiles(cacheDir, "*", SearchOption.AllDirectories))
-            {
-                try { totalBytes += new FileInfo(f).Length; } catch { }
-            }
-        }
-        return new { usedMb = Math.Round(totalBytes / 1048576.0, 1) };
-    }
-
-    private bool CacheClear()
-    {
+        if (!Directory.Exists(path)) return 0;
+        long total = 0;
         try
         {
-            _webView.CoreWebView2?.Profile?.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.DiskCache);
+            foreach (var f in Directory.GetFiles(path, "*", SearchOption.AllDirectories))
+            {
+                try { total += new FileInfo(f).Length; } catch { }
+            }
         }
         catch { }
-        return true;
+        return total;
+    }
+
+    private static long FileSizeByPattern(string dir, string pattern)
+    {
+        if (!Directory.Exists(dir)) return 0;
+        long total = 0;
+        try
+        {
+            foreach (var f in Directory.GetFiles(dir, pattern, SearchOption.TopDirectoryOnly))
+            {
+                try { total += new FileInfo(f).Length; } catch { }
+            }
+        }
+        catch { }
+        return total;
+    }
+
+    private object CacheGetUsage()
+    {
+        var webDefault = Path.Combine(_paths.WebViewUserData, "EBWebView", "Default");
+        long webMainBytes = DirSizeBytes(Path.Combine(webDefault, "Cache"))
+            + DirSizeBytes(Path.Combine(webDefault, "Code Cache"));
+        long webAuxBytes = DirSizeBytes(Path.Combine(_paths.WebViewUserData, "cf_solver"));
+        var spaceDir = _paths.GetSpaceDir();
+        long apiDiskBytes = FileSizeByPattern(spaceDir, "discover_cache*.json");
+        long artworkBytes = FileSizeByPattern(spaceDir, "artwork_cache*.json");
+        long totalBytes = webMainBytes + webAuxBytes + apiDiskBytes + artworkBytes;
+
+        return new
+        {
+            usedMb = Math.Round((webMainBytes + webAuxBytes) / 1048576.0, 1),
+            webMainMb = Math.Round(webMainBytes / 1048576.0, 1),
+            webAuxMb = Math.Round(webAuxBytes / 1048576.0, 1),
+            apiDiskKb = Math.Round(apiDiskBytes / 1024.0, 1),
+            artworkKb = Math.Round(artworkBytes / 1024.0, 1),
+            totalMb = Math.Round(totalBytes / 1048576.0, 2)
+        };
+    }
+
+    private async Task<object> CacheClearAsync(JsonElement p)
+    {
+        var scope = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("scope", out var sc)
+            ? (sc.GetString() ?? "disk")
+            : "disk";
+
+        if (scope == "disk" || scope == "all")
+        {
+            var tcs = new TaskCompletionSource<bool>();
+            try
+            {
+                _form.BeginInvoke(async () =>
+                {
+                    try
+                    {
+                        if (_webView.CoreWebView2?.Profile != null)
+                        {
+                            await _webView.CoreWebView2.Profile.ClearBrowsingDataAsync(
+                                CoreWebView2BrowsingDataKinds.DiskCache | CoreWebView2BrowsingDataKinds.CacheStorage);
+                        }
+                    }
+                    catch { }
+                    finally { tcs.TrySetResult(true); }
+                });
+                await Task.WhenAny(tcs.Task, Task.Delay(5000)).ConfigureAwait(false);
+            }
+            catch { }
+
+            var auxDir = Path.Combine(_paths.WebViewUserData, "cf_solver");
+            if (Directory.Exists(auxDir))
+            {
+                try
+                {
+                    foreach (var f in Directory.GetFiles(auxDir, "*", SearchOption.AllDirectories))
+                    {
+                        try { File.Delete(f); } catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        if (scope == "api" || scope == "all")
+        {
+            var spaceDir = _paths.GetSpaceDir();
+            if (Directory.Exists(spaceDir))
+            {
+                try
+                {
+                    foreach (var f in Directory.GetFiles(spaceDir, "discover_cache*.json", SearchOption.TopDirectoryOnly))
+                    {
+                        try { File.Delete(f); } catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        return CacheGetUsage();
     }
 
     private string DecryptScript(JsonElement p)
     {
         var raw = (p.GetProperty("text").GetString() ?? "").Trim();
-        if (!raw.StartsWith("WBXJS1.", StringComparison.Ordinal)) return raw;
-
-        var keysPath = Path.Combine(_paths.WwwRoot, "assets", "runtime", "script-keys.json");
-        if (!File.Exists(keysPath)) throw new FileNotFoundException("缺少 script-keys.json");
-        var keyMap = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(keysPath)) ?? new();
-
-        var payload = Base64UrlDecode(raw[7..]);
-        if (payload.Length < 1 + 12 + 16) throw new FormatException("加密脚本格式无效");
-
-        var keyIdByte = payload[0];
-        var keyId = keyIdByte.ToString();
-        if (!keyMap.TryGetValue(keyId, out var keyB64))
-            throw new NotSupportedException($"当前版本不支持加密脚本的密钥编号: {keyId}");
-
-        var keyBytes = Convert.FromBase64String(keyB64);
-        var iv = payload[1..13];
-        var cipher = payload[13..^16];
-        var tag = payload[^16..];
-        var aad = new byte[8];
-        Encoding.ASCII.GetBytes("WBXJS1.").CopyTo(aad, 0);
-        aad[7] = keyIdByte;
-
-        var plain = new byte[cipher.Length];
-        using var gcm = new AesGcm(keyBytes, 16);
-        gcm.Decrypt(iv, cipher, tag, plain, aad);
-        return Encoding.UTF8.GetString(plain);
-    }
-
-    private static byte[] Base64UrlDecode(string s)
-    {
-        var b64 = s.Replace('-', '+').Replace('_', '/');
-        switch (b64.Length % 4)
-        {
-            case 2: b64 += "=="; break;
-            case 3: b64 += "="; break;
-        }
-        return Convert.FromBase64String(b64);
+        if (!raw.StartsWith("MHTJS3.", StringComparison.Ordinal)) return raw;
+        var payload = Convert.FromBase64String(raw[7..]);
+        return MhtCryptoEngine.DecryptV3(payload);
     }
 
     private bool RemoveDownload(JsonElement p)
@@ -1601,7 +2326,7 @@ public sealed class HostBridge : IDisposable
         return false;
     }
 
-    private object ListDownloads() => _downloads.Values.Select(SerializeDownload).ToList();
+    private object ListDownloads() => _downloads.Values.OrderByDescending(d => d.CreatedAtMs).Select(SerializeDownload).ToList();
 
     private bool CancelDownload(JsonElement p)
     {
@@ -1620,6 +2345,8 @@ public sealed class HostBridge : IDisposable
     {
         id = e.Id,
         title = e.Title,
+        seriesTitle = e.SeriesTitle,
+        episodeTitle = e.EpisodeTitle,
         url = e.Url,
         filePath = e.FilePath,
         localUrl = $"{_proxy.BaseUrl}/localfile?path={Uri.EscapeDataString(e.FilePath)}",
@@ -1627,6 +2354,10 @@ public sealed class HostBridge : IDisposable
         status = e.Status,
         receivedBytes = e.ReceivedBytes,
         totalBytes = e.TotalBytes,
+        speedBytesPerSec = e.SpeedBytesPerSec,
+        doneSegments = e.DoneSegments,
+        totalSegments = e.TotalSegments,
+        createdAtMs = e.CreatedAtMs,
         error = e.Error
     };
 
@@ -1662,7 +2393,7 @@ public sealed class HostBridge : IDisposable
         win.FormClosed += (_, _) => _browserSessions.TryRemove(sessionId, out _);
 
         _ = InitSessionWebViewAsync(win, wv, url, sessionId);
-        win.Show(_form);
+        ShowModalBrowserWindow(win);
         return sessionId;
     }
 
@@ -2086,6 +2817,7 @@ public sealed class HostBridge : IDisposable
 
     public void Dispose()
     {
+        LosslessScalingService.StopIfActive(_form);
         Application.RemoveMessageFilter(_keyFilter);
         if (_mpvOverlay != null)
         {
@@ -2098,5 +2830,6 @@ public sealed class HostBridge : IDisposable
             try { w.Close(); } catch { }
         }
         _http.Dispose();
+        _downloadHttp.Dispose();
     }
 }

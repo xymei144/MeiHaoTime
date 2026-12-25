@@ -13,7 +13,7 @@ export function resolveImageMeta(ref) {
   let rawFallbacks = [];
 
   if (typeof ref === 'string') {
-    const imgPrefix = ['mht:image:', ['we', 'box'].join('') + ':image:'].find(p => ref.startsWith(p));
+    const imgPrefix = ref.startsWith('mht:image:') ? 'mht:image:' : '';
     if (imgPrefix) {
       try {
         const obj = JSON.parse(ref.slice(imgPrefix.length));
@@ -79,7 +79,7 @@ export async function ensureJsSandbox(source) {
       code = res.body;
     }
   }
-  if (code.trim().startsWith('WBXJS1.')) {
+  if (code.trim().startsWith('MHTJS3.')) {
     code = await callHost('crypto.decryptScript', { text: code.trim() });
   }
 
@@ -138,7 +138,7 @@ export async function ensureJsSandbox(source) {
 }
 
 function getBuiltinSettings(id) {
-  try { return JSON.parse(localStorage.getItem('wb_builtin_cfg_' + id) || '{}'); } catch { return {}; }
+  try { return JSON.parse(localStorage.getItem('mht_builtin_cfg_' + id) || '{}'); } catch { return {}; }
 }
 
 export async function getJsSourceMeta(source) {
@@ -148,7 +148,7 @@ export async function getJsSourceMeta(source) {
 
 export async function updateJsSourceSettings(source, newSettings) {
   if (source.id.startsWith('builtin_')) {
-    localStorage.setItem('wb_builtin_cfg_' + source.id, JSON.stringify(newSettings));
+    localStorage.setItem('mht_builtin_cfg_' + source.id, JSON.stringify(newSettings));
   } else {
     source.settings = newSettings;
   }
@@ -192,7 +192,7 @@ async function handleSandboxHostCall(method, params, sourceId) {
       bodyBase64: params.bodyBase64 || undefined,
       allowRedirects: params.allow_redirects !== false,
       responseType: params.base64Data ? 'base64' : 'text',
-      timeoutSec: params.timeout ? Math.ceil(Number(params.timeout)) : 25,
+      timeoutSec: params.timeout ? Math.min(20, Math.max(5, Math.ceil(Number(params.timeout)))) : 10,
       proxyUrl: state.settings.httpProxy || undefined
     });
     const entry = sandboxes.get(sourceId);
@@ -217,7 +217,8 @@ async function handleSandboxHostCall(method, params, sourceId) {
     const u = String(params?.url || '');
     if (!/^https?:\/\//i.test(u)) return null;
     if (params?.steps || params?.success || params?.failure || params?.navigationOrigins) {
-      return await callHost('browser.run', params);
+      const payload = entry?.allowBrowserSession ? { ...params, interactive: params.interactive !== false } : params;
+      return await callHost('browser.run', payload);
     }
     if (!entry?.allowBrowserSession) return null;
     return runBrowserSession(params);
@@ -574,6 +575,27 @@ export async function invokeJsLogout(source) {
   return invokeJsSource(source, '__wbLogout', []);
 }
 
+export function extractSourceBaseUrl(source) {
+  if (!source) return '';
+  const candidates = [];
+  if (typeof source.url === 'string' && /^https?:\/\//i.test(source.url)) candidates.push(source.url);
+  if (typeof source.code === 'string') {
+    const m1 = source.code.match(/(?:baseUrl|BASE_URL|HOST|host|siteUrl|origin)\s*[:=]\s*['"`](https?:\/\/[^'"`\s]+)['"`]/);
+    if (m1?.[1]) candidates.push(m1[1]);
+    for (const m of source.code.matchAll(/['"`](https?:\/\/[a-z0-9.-]+\.[a-z]{2,}(?:\/[^'"`\s]*)?)['"`]/gi)) {
+      const u = m[1];
+      if (!/github|raw\.githubusercontent|jsdelivr|unpkg|tmdb\.org|themoviedb|dandanplay|bing\.com|google|apple|w3\.org/i.test(u)) {
+        candidates.push(u);
+        break;
+      }
+    }
+  }
+  for (const raw of candidates) {
+    try { return new URL(raw).origin; } catch { }
+  }
+  return '';
+}
+
 export function createSourceHlsLoader(source, processor, baseHeaders = {}) {
   const BaseLoader = window.Hls?.DefaultConfig?.loader;
   return class SourceHlsLoader {
@@ -697,7 +719,7 @@ export function inferSiteFavicon(codeOrUrl) {
 
 export async function inspectAndNormalizeJsSource(rawCode, fallbackName = '未命名源', url = '') {
   let code = String(rawCode || '').trim();
-  if (code.startsWith('WBXJS1.')) {
+  if (code.startsWith('MHTJS3.')) {
     code = await callHost('crypto.decryptScript', { text: code });
   }
   const tempId = 'inspect_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
@@ -775,8 +797,7 @@ export function detectImportType(text = '', urlOrName = '') {
   const s = String(text || '').trim();
   const u = String(urlOrName || '').trim();
   if (/get\.php\?.*username=/i.test(u) || /player_api\.php/i.test(u)) return 'xtream';
-  const legacyDefineRe = new RegExp(['We', 'Box'].join('') + '\\.define\\s*\\(');
-  if (s.startsWith('WBXJS1.') || /MeiHao\.define\s*\(/.test(s) || legacyDefineRe.test(s) || /WidgetMetadata\s*=/.test(s)) return 'js';
+  if (s.startsWith('MHTJS3.') || /MeiHao\.define\s*\(/.test(s) || /WidgetMetadata\s*=/.test(s)) return 'js';
   if (s.includes('#EXTM3U') || /\.m3u8?(\?|$)/i.test(u)) return 'live';
   if (/#genre#/i.test(s) || /^[^,\n]+,https?:\/\//m.test(s) || /\.txt(\?|$)/i.test(u)) return 'live';
   if (s.startsWith('{') || s.startsWith('<rss')) return 'vod';
@@ -809,11 +830,10 @@ export async function updateRemoteSource(type, src) {
   if (!res?.ok) throw new Error(`更新失败 (HTTP ${res?.status || 0})`);
   if (type === 'js') {
     let code = res.body;
-    if (code.trim().startsWith('WBXJS1.')) {
+    if (code.trim().startsWith('MHTJS3.')) {
       code = await callHost('crypto.decryptScript', { text: code.trim() });
     }
-    const legacyDefineRe = new RegExp(['We', 'Box'].join('') + '\\.define');
-    if (!/MeiHao\.define|WidgetMetadata/.test(code) && !legacyDefineRe.test(code)) throw new Error('更新脚本无效');
+    if (!/MeiHao\.define|WidgetMetadata/.test(code)) throw new Error('更新脚本无效');
     sandboxes.delete(src.id);
     src.updatedAt = Date.now();
   } else if (type === 'live') {
@@ -861,9 +881,8 @@ export async function autoMigrateExistingSources() {
 
   for (const s of list) {
     if (!s?.code) continue;
-    const oldExtRe = new RegExp('\\.(?:enc|js|' + ['we', 'box'].join('') + ')$', 'i');
-    const nameNeedsClean = !s.name || oldExtRe.test(s.name) || s.name === '未命名源';
-    const isEncryptedUnmarked = String(s.code).trim().startsWith('WBXJS1.') && !s.category;
+    const nameNeedsClean = !s.name || /\.(?:mht|js)$/i.test(s.name) || s.name === '未命名源';
+    const isEncryptedUnmarked = String(s.code).trim().startsWith('MHTJS3.') && !s.category;
     const needsMigrate = !s.scriptId || !s.icon || nameNeedsClean || isEncryptedUnmarked;
     if (!needsMigrate) continue;
 

@@ -85,7 +85,42 @@ const REAL_ICON_DOMAIN_MAP = {
   'qbfbf.zshtys888.com': 'mengquan.tv'
 };
 
-function renderFallbackVideoIcon(size) {
+const failedSourceIconUrls = new Set();
+
+if (typeof window !== 'undefined' && !window.__mhtSrcIconErr) {
+  window.__mhtSrcIconErr = (img, url) => {
+    if (url) failedSourceIconUrls.add(url);
+    if (!img) return;
+    img.style.display = 'none';
+    const fb = img.nextElementSibling;
+    if (fb) fb.style.display = 'grid';
+  };
+}
+
+const LETTER_ICON_PALETTES = [
+  ['#6d28d9', '#a855f7'],
+  ['#1d4ed8', '#38bdf8'],
+  ['#0f766e', '#34d399'],
+  ['#be185d', '#f472b6'],
+  ['#b45309', '#fbbf24'],
+  ['#4338ca', '#818cf8'],
+  ['#0369a1', '#22d3ee'],
+  ['#9f1239', '#fb7185']
+];
+
+function renderLetterSourceIcon(name, size) {
+  const txt = String(name || '源').trim();
+  const ch = txt ? txt[0].toUpperCase() : '源';
+  let hash = 0;
+  for (let i = 0; i < txt.length; i++) hash = ((hash << 5) - hash + txt.charCodeAt(i)) | 0;
+  const [c1, c2] = LETTER_ICON_PALETTES[Math.abs(hash) % LETTER_ICON_PALETTES.length];
+  const r = Math.round(size * 0.28);
+  const fs = Math.max(10, Math.round(size * 0.48));
+  return `<span style="width:${size}px;height:${size}px;border-radius:${r}px;background:linear-gradient(135deg,${c1},${c2});color:#fff;font-size:${fs}px;font-weight:700;display:grid;place-items:center;flex:0 0 auto;line-height:1;box-shadow:inset 0 1px 0 rgba(255,255,255,0.22);">${escapeHtml(ch)}</span>`;
+}
+
+function renderFallbackVideoIcon(size, name = '') {
+  if (name) return renderLetterSourceIcon(name, size);
   return `
     <span style="width:${size}px;height:${size}px;border-radius:${Math.round(size * 0.28)}px;background:rgba(120,145,195,0.22);display:grid;place-items:center;flex:0 0 auto;">
       <svg width="${Math.round(size * 0.62)}" height="${Math.round(size * 0.62)}" viewBox="0 0 24 24" fill="none">
@@ -173,15 +208,17 @@ export function renderSourceIconHtml(item, size = 34) {
   }
   if (iconUrl) {
     const cachedSrc = toCachedIconUrl(iconUrl);
-    return `
-      <span style="position:relative;width:${size}px;height:${size}px;border-radius:${r}px;overflow:hidden;display:inline-grid;place-items:center;flex:0 0 auto;">
-        <img src="${escapeAttr(cachedSrc)}" decoding="async" referrerpolicy="no-referrer" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="this.style.display='none';this.nextElementSibling.style.display='grid';" />
-        <span style="display:none;width:100%;height:100%;place-items:center;">${renderFallbackVideoIcon(size)}</span>
-      </span>
-    `;
+    if (!failedSourceIconUrls.has(cachedSrc)) {
+      return `
+        <span style="position:relative;width:${size}px;height:${size}px;border-radius:${r}px;overflow:hidden;display:inline-grid;place-items:center;flex:0 0 auto;">
+          <img src="${escapeAttr(cachedSrc)}" data-src="${escapeAttr(cachedSrc)}" decoding="async" referrerpolicy="no-referrer" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="window.__mhtSrcIconErr && window.__mhtSrcIconErr(this, this.dataset.src)" />
+          <span style="display:none;width:100%;height:100%;place-items:center;">${renderFallbackVideoIcon(size, item?.name || '')}</span>
+        </span>
+      `;
+    }
   }
 
-  return renderFallbackVideoIcon(size);
+  return renderFallbackVideoIcon(size, item?.name || '');
 }
 
 // =========================================================

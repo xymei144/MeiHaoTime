@@ -1,8 +1,8 @@
-import { state, pushRoute, popRoute, pushSearchHistory, clearSearchHistory } from '../core/state.js';
+import { state, pushRoute, popRoute, pushSearchHistory, clearSearchHistory, removeSearchHistory } from '../core/state.js';
 import { searchTmdb } from '../core/tmdb.js';
-import { searchJsSource, parseVodResponse } from '../core/source-runtime.js';
+import { getAllHomeSources, searchJsSource, parseVodResponse } from '../core/source-runtime.js';
 import { cleanMediaTitle, scoreMatchCandidate } from '../core/matcher.js';
-import { renderPosterCard, escapeHtml } from '../components/poster-card.js';
+import { renderPosterCard, escapeHtml, escapeAttr } from '../components/poster-card.js';
 import { callHost } from '../core/bridge.js';
 import { loadLiveSource } from '../core/m3u.js';
 
@@ -10,6 +10,7 @@ let lastQuery = '';
 let lastResults = [];
 let scopeMode = 'all'; // all | vod
 let dedupOn = true;
+let selectedSourceId = '';
 
 async function runPool(taskFns, concurrency = 10) {
   let idx = 0;
@@ -26,6 +27,37 @@ export function renderSearch(root, params = {}) {
   let searching = false;
   let aborted = false;
   let statusText = '';
+  let pickerOpen = false;
+  let pickerFilter = '';
+
+  const getSearchableSources = () => getAllHomeSources().filter(s =>
+    s.id === 'tmdb' || s.group === 'JS' || s.group === 'VOD' || s.group === '直播'
+  );
+  const getSourceLabel = (sid) => {
+    if (!sid) return '';
+    const hit = getSearchableSources().find(s => s.id === sid);
+    return hit?.name || params?.sourceName || sid;
+  };
+
+  let prevSelectedSourceId = selectedSourceId;
+  if (params && 'sourceId' in params) {
+    const valid = getSearchableSources().some(s => s.id === params.sourceId);
+    selectedSourceId = valid ? params.sourceId : '';
+  } else if (!params?.keepSource) {
+    selectedSourceId = '';
+  }
+  const sourceChanged = prevSelectedSourceId !== selectedSourceId;
+
+  const refreshScopeUi = () => {
+    root.querySelectorAll('[data-scope]').forEach(x => {
+      x.classList.toggle('is-active', !selectedSourceId && x.dataset.scope === scopeMode);
+    });
+    const pickerBtn = root.querySelector('#btn-src-picker');
+    if (pickerBtn) {
+      pickerBtn.classList.toggle('is-active', Boolean(selectedSourceId));
+      pickerBtn.textContent = selectedSourceId ? `来源：${getSourceLabel(selectedSourceId)} ▾` : '指定来源 ▾';
+    }
+  };
 
   const getDisplayResults = () => {
     let list = [...lastResults];
@@ -65,11 +97,17 @@ export function renderSearch(root, params = {}) {
           <button id="clr-search-hist" style="background:none;border:none;color:var(--text-secondary);font-size:12px;cursor:pointer;">清空历史</button>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          ${state.searchHistory.map(h => `<button class="chip-btn" data-hist-q="${escapeHtml(h)}" style="height:32px;">${escapeHtml(h)}</button>`).join('')}
+          ${state.searchHistory.map(h => `
+            <span class="chip-btn" data-hist-q="${escapeHtml(h)}" style="height:32px;display:inline-flex;align-items:center;gap:6px;padding:0 10px 0 12px;cursor:pointer;">
+              <span>${escapeHtml(h)}</span>
+              <button type="button" data-del-hist-q="${escapeAttr(h)}" title="删除该条记录" style="background:none;border:none;color:var(--text-muted);font-size:12px;line-height:1;padding:2px 3px;cursor:pointer;">✕</button>
+            </span>
+          `).join('')}
         </div>
       </div>
     ` : '';
 
+    const curSrcLabel = getSourceLabel(selectedSourceId);
     const cardsHtml = shown.length > 0
       ? `<div class="media-grid">${shown.map((item, i) => renderPosterCard(item, i)).join('')}</div>`
       : `
@@ -77,18 +115,34 @@ export function renderSearch(root, params = {}) {
           <div class="empty-icon-box">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
           </div>
-          <div class="empty-title">${searching ? '正在聚合搜索...' : (lastQuery ? '未找到匹配结果' : '查找影视和直播频道')}</div>
-          <div class="empty-sub">${searching ? escapeHtml(statusText) : (lastQuery ? '可尝试更换关键词或切换搜索范围' : '输入关键词后，点击搜索')}</div>
+          <div class="empty-title">${searching ? (selectedSourceId ? `正在「${escapeHtml(curSrcLabel)}」中搜索...` : '正在聚合搜索...') : (lastQuery ? (selectedSourceId ? `在「${escapeHtml(curSrcLabel)}」中未找到「${escapeHtml(lastQuery)}」` : '未找到匹配结果') : '查找影视和直播频道')}</div>
+          <div class="empty-sub">${searching ? escapeHtml(statusText) : (lastQuery ? (selectedSourceId ? '该内容源暂无相关结果，可一键搜索全部可用源' : '可尝试更换关键词或切换搜索范围') : '输入关键词后，点击搜索')}</div>
+          ${(!searching && lastQuery && selectedSourceId) ? `
+            <button type="button" class="btn-primary-pill" id="btn-fallback-agg-search" style="margin-top:14px;height:38px;padding:0 20px;">+ 前往聚合搜索（搜全部源）</button>
+          ` : ''}
         </div>
       `;
 
     host.innerHTML = `${historyHtml}${cardsHtml}`;
 
+    host.querySelector('#btn-fallback-agg-search')?.addEventListener('click', () => {
+      selectedSourceId = '';
+      scopeMode = 'all';
+      refreshScopeUi();
+      runSearch(lastQuery);
+    });
+
     host.querySelector('#clr-search-hist')?.addEventListener('click', async () => {
       await clearSearchHistory();
       renderResultsArea();
     });
-    host.querySelectorAll('[data-hist-q]').forEach(b => b.addEventListener('click', () => {
+    host.querySelectorAll('[data-del-hist-q]').forEach(btn => btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      await removeSearchHistory(btn.dataset.delHistQ);
+      renderResultsArea();
+    }));
+    host.querySelectorAll('[data-hist-q]').forEach(b => b.addEventListener('click', (e) => {
+      if (e.target.closest('[data-del-hist-q]')) return;
       const inp = root.querySelector('#search-input');
       if (inp) inp.value = b.dataset.histQ;
       runSearch(b.dataset.histQ);
@@ -127,9 +181,16 @@ export function renderSearch(root, params = {}) {
         </form>
 
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:18px;flex-wrap:wrap;">
-          <div style="display:flex;gap:8px;">
-            <button class="chip-btn ${scopeMode === 'all' ? 'is-active' : ''}" data-scope="all" style="height:30px;font-size:12px;">全部来源</button>
-            <button class="chip-btn ${scopeMode === 'vod' ? 'is-active' : ''}" data-scope="vod" style="height:30px;font-size:12px;">仅 VOD / JS</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button class="chip-btn ${!selectedSourceId && scopeMode === 'all' ? 'is-active' : ''}" data-scope="all" style="height:30px;font-size:12px;">全部来源</button>
+            <button class="chip-btn ${!selectedSourceId && scopeMode === 'vod' ? 'is-active' : ''}" data-scope="vod" style="height:30px;font-size:12px;">仅 VOD / JS</button>
+            <div class="src-picker-wrap" id="src-picker-wrap">
+              <button type="button" class="chip-btn ${selectedSourceId ? 'is-active' : ''}" id="btn-src-picker" style="height:30px;font-size:12px;">${selectedSourceId ? `来源：${escapeHtml(getSourceLabel(selectedSourceId))} ▾` : '指定来源 ▾'}</button>
+              <div class="src-picker-popover" id="src-picker-popover" style="display:none;">
+                <input type="text" id="src-picker-search" class="src-picker-search" placeholder="搜索内容源名称..." />
+                <div class="src-picker-list" id="src-picker-list"></div>
+              </div>
+            </div>
             <button class="chip-btn ${dedupOn ? 'is-active' : ''}" id="toggle-dedup" style="height:30px;font-size:12px;">跨源去重聚合</button>
           </div>
           <span id="search-status-text" style="font-size:12px;color:var(--text-secondary);"></span>
@@ -139,6 +200,34 @@ export function renderSearch(root, params = {}) {
       </div>
     `;
 
+    const renderPickerList = () => {
+      const listEl = root.querySelector('#src-picker-list');
+      if (!listEl) return;
+      const qf = pickerFilter.trim().toLowerCase();
+      const allSrcs = getSearchableSources();
+      const filtered = qf ? allSrcs.filter(s => s.name.toLowerCase().includes(qf) || (s.group || '').toLowerCase().includes(qf)) : allSrcs;
+      const clearRow = selectedSourceId && !qf
+        ? `<button type="button" class="src-picker-item" data-pick-src=""><span>全部来源（取消指定）</span><span class="src-picker-tag">重置</span></button>`
+        : '';
+      const rows = filtered.map(s => `
+        <button type="button" class="src-picker-item ${selectedSourceId === s.id ? 'is-active' : ''}" data-pick-src="${escapeAttr(s.id)}">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(s.name)}</span>
+          <span class="src-picker-tag">${selectedSourceId === s.id ? '✓ ' : ''}${escapeHtml(s.group || '内置')}</span>
+        </button>
+      `).join('');
+      listEl.innerHTML = clearRow + (rows || `<div style="padding:12px 8px;text-align:center;font-size:12px;color:var(--text-muted);">未找到匹配内容源</div>`);
+      listEl.querySelectorAll('[data-pick-src]').forEach(b => {
+        b.addEventListener('click', () => {
+          selectedSourceId = b.dataset.pickSrc || '';
+          pickerOpen = false;
+          const pop = root.querySelector('#src-picker-popover');
+          if (pop) pop.style.display = 'none';
+          refreshScopeUi();
+          if (lastQuery) runSearch(lastQuery);
+        });
+      });
+    };
+
     root.querySelector('#search-back-btn')?.addEventListener('click', () => { aborted = true; popRoute(); });
     root.querySelector('#toggle-dedup')?.addEventListener('click', () => {
       dedupOn = !dedupOn;
@@ -146,10 +235,42 @@ export function renderSearch(root, params = {}) {
       renderResultsArea();
     });
     root.querySelectorAll('[data-scope]').forEach(b => b.addEventListener('click', () => {
+      selectedSourceId = '';
       scopeMode = b.dataset.scope;
-      root.querySelectorAll('[data-scope]').forEach(x => x.classList.toggle('is-active', x.dataset.scope === scopeMode));
+      refreshScopeUi();
       if (lastQuery) runSearch(lastQuery);
     }));
+
+    root.querySelector('#btn-src-picker')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      pickerOpen = !pickerOpen;
+      const pop = root.querySelector('#src-picker-popover');
+      if (!pop) return;
+      pop.style.display = pickerOpen ? '' : 'none';
+      if (pickerOpen) {
+        pickerFilter = '';
+        const inp = root.querySelector('#src-picker-search');
+        if (inp) { inp.value = ''; setTimeout(() => inp.focus(), 0); }
+        renderPickerList();
+      }
+    });
+    root.querySelector('#src-picker-search')?.addEventListener('input', (e) => {
+      pickerFilter = e.target.value || '';
+      renderPickerList();
+    });
+    const onDocDown = (ev) => {
+      if (state.route?.name !== 'search') {
+        document.removeEventListener('mousedown', onDocDown);
+        return;
+      }
+      if (pickerOpen && !ev.target.closest('#src-picker-wrap')) {
+        pickerOpen = false;
+        const pop = root.querySelector('#src-picker-popover');
+        if (pop) pop.style.display = 'none';
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+
     root.querySelector('#search-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
       const q = root.querySelector('#search-input')?.value.trim() || '';
@@ -159,6 +280,7 @@ export function renderSearch(root, params = {}) {
     renderResultsArea();
     const input = root.querySelector('#search-input');
     if (input && !lastQuery) input.focus();
+    return { refreshScopeUi };
   };
 
   async function runSearch(q) {
@@ -216,49 +338,86 @@ export function renderSearch(root, params = {}) {
       });
     };
 
-    if (scopeMode === 'all') {
-      enqueue('TMDB', () => searchTmdb(q));
-      for (const liveSrc of state.sources.live.filter(s => s.enabled !== false)) {
-        enqueue(liveSrc.customName || liveSrc.name, async () => {
-          const chs = await loadLiveSource(liveSrc);
-          return chs.filter(c => c.title.toLowerCase().includes(q.toLowerCase()));
+    if (selectedSourceId) {
+      const target = getSearchableSources().find(s => s.id === selectedSourceId);
+      if (target) {
+        if (target.id === 'tmdb') {
+          enqueue('TMDB', () => searchTmdb(q));
+        } else if (target.group === '直播') {
+          enqueue(target.name, async () => {
+            const chs = await loadLiveSource(target.data);
+            return chs.filter(c => c.title.toLowerCase().includes(q.toLowerCase()));
+          });
+        } else if (target.group === 'JS') {
+          enqueue(target.name, () => Promise.race([
+            searchJsSource(target.data, q, 1),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6500))
+          ]));
+        } else if (target.group === 'VOD') {
+          const vodSrc = target.data;
+          enqueue(target.name, async () => {
+            const url = `${vodSrc.url}${vodSrc.url.includes('?') ? '&' : '?'}ac=detail&wd=${encodeURIComponent(q)}`;
+            const res = await callHost('http.request', { url, method: 'GET', timeoutSec: 6, proxyUrl: state.settings.httpProxy || undefined });
+            if (!res?.ok) throw new Error('HTTP ' + res?.status);
+            const data = parseVodResponse(res.body);
+            return (data.list || []).map(v => ({
+              id: String(v.vod_id),
+              sourceId: vodSrc.id,
+              mediaType: 'movie',
+              title: v.vod_name,
+              subtitle: v.vod_remarks || '',
+              poster: v.vod_pic,
+              overview: v.vod_content || '',
+              raw: v
+            }));
+          });
+        }
+      }
+    } else {
+      if (scopeMode === 'all') {
+        enqueue('TMDB', () => searchTmdb(q));
+        for (const liveSrc of state.sources.live.filter(s => s.enabled !== false)) {
+          enqueue(liveSrc.customName || liveSrc.name, async () => {
+            const chs = await loadLiveSource(liveSrc);
+            return chs.filter(c => c.title.toLowerCase().includes(q.toLowerCase()));
+          });
+        }
+      }
+
+      const sortedJs = state.sources.js
+        .filter(s => s.enabled !== false)
+        .sort((a, b) => {
+          const ar = a.lastCheck?.ok === true ? 0 : (!a.lastCheck ? 1 : 2);
+          const br = b.lastCheck?.ok === true ? 0 : (!b.lastCheck ? 1 : 2);
+          if (ar !== br) return ar - br;
+          return (a.lastCheck?.ms ?? 99999) - (b.lastCheck?.ms ?? 99999);
+        });
+      for (const jsSrc of sortedJs) {
+        if (scopeMode === 'vod' && jsSrc.category === 'live') continue;
+        enqueue(jsSrc.customName || jsSrc.name, () => Promise.race([
+          searchJsSource(jsSrc, q, 1),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6500))
+        ]));
+      }
+
+      for (const vodSrc of state.sources.vod.filter(s => s.enabled !== false)) {
+        enqueue(vodSrc.customName || vodSrc.name, async () => {
+          const url = `${vodSrc.url}${vodSrc.url.includes('?') ? '&' : '?'}ac=detail&wd=${encodeURIComponent(q)}`;
+          const res = await callHost('http.request', { url, method: 'GET', timeoutSec: 6, proxyUrl: state.settings.httpProxy || undefined });
+          if (!res?.ok) throw new Error('HTTP ' + res?.status);
+          const data = parseVodResponse(res.body);
+          return (data.list || []).map(v => ({
+            id: String(v.vod_id),
+            sourceId: vodSrc.id,
+            mediaType: 'movie',
+            title: v.vod_name,
+            subtitle: v.vod_remarks || '',
+            poster: v.vod_pic,
+            overview: v.vod_content || '',
+            raw: v
+          }));
         });
       }
-    }
-
-    const sortedJs = state.sources.js
-      .filter(s => s.enabled !== false)
-      .sort((a, b) => {
-        const ar = a.lastCheck?.ok === true ? 0 : (!a.lastCheck ? 1 : 2);
-        const br = b.lastCheck?.ok === true ? 0 : (!b.lastCheck ? 1 : 2);
-        if (ar !== br) return ar - br;
-        return (a.lastCheck?.ms ?? 99999) - (b.lastCheck?.ms ?? 99999);
-      });
-    for (const jsSrc of sortedJs) {
-      if (scopeMode === 'vod' && jsSrc.category === 'live') continue;
-      enqueue(jsSrc.customName || jsSrc.name, () => Promise.race([
-        searchJsSource(jsSrc, q, 1),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6500))
-      ]));
-    }
-
-    for (const vodSrc of state.sources.vod.filter(s => s.enabled !== false)) {
-      enqueue(vodSrc.customName || vodSrc.name, async () => {
-        const url = `${vodSrc.url}${vodSrc.url.includes('?') ? '&' : '?'}ac=detail&wd=${encodeURIComponent(q)}`;
-        const res = await callHost('http.request', { url, method: 'GET', timeoutSec: 6, proxyUrl: state.settings.httpProxy || undefined });
-        if (!res?.ok) throw new Error('HTTP ' + res?.status);
-        const data = parseVodResponse(res.body);
-        return (data.list || []).map(v => ({
-          id: String(v.vod_id),
-          sourceId: vodSrc.id,
-          mediaType: 'movie',
-          title: v.vod_name,
-          subtitle: v.vod_remarks || '',
-          poster: v.vod_pic,
-          overview: v.vod_content || '',
-          raw: v
-        }));
-      });
     }
 
     refreshStatus(true);
@@ -268,7 +427,7 @@ export function renderSearch(root, params = {}) {
   }
 
   drawShell();
-  if (params?.initialQuery && params.initialQuery !== lastQuery) {
+  if (params?.initialQuery && (params.initialQuery !== lastQuery || sourceChanged)) {
     const inp = root.querySelector('#search-input');
     if (inp) inp.value = params.initialQuery;
     runSearch(params.initialQuery);

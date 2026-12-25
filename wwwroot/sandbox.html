@@ -61,10 +61,10 @@
         imageFallbacks: true,
         dataImage: true,
         remoteDataImage: true,
-        cencDash: false
+        cencDash: true
       };
 
-      function storeKey(k) { return `wb_ss_${currentSourceId}_${k}`; }
+      function storeKey(k) { return `mht_ss_${currentSourceId}_${k}`; }
       function lsGet(k) { try { return localStorage.getItem(storeKey(k)); } catch { return memStorage.get(k) ?? null; } }
       function lsSet(k, v) { try { localStorage.setItem(storeKey(k), String(v)); } catch { memStorage.set(k, v); } }
       function lsDel(k) { try { localStorage.removeItem(storeKey(k)); } catch { memStorage.delete(k); } }
@@ -131,7 +131,7 @@
         if (method === 'native.session.remove') { lsDel('sess_' + params.key); return 'null'; }
         if (method === 'native.session.clear') {
           try {
-            const prefix = `wb_ss_${currentSourceId}_sess_`;
+            const prefix = `mht_ss_${currentSourceId}_sess_`;
             for (let i = localStorage.length - 1; i >= 0; i--) {
               const k = localStorage.key(i);
               if (k && k.startsWith(prefix)) localStorage.removeItem(k);
@@ -362,7 +362,7 @@
         try {
           currentSourceId = msg.sourceId || 'default';
           try {
-            const prefix = `wb_ss_${currentSourceId}_`;
+            const prefix = `mht_ss_${currentSourceId}_`;
             for (let i = localStorage.length - 1; i >= 0; i--) {
               const k = localStorage.key(i);
               if (k && k.startsWith(prefix)) {

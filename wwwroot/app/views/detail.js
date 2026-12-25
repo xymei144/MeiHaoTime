@@ -1,13 +1,25 @@
-import { state, notify, toggleFavorite, isFavorite, findSharedProgress, pushRoute, popRoute } from '../core/state.js';
-import { loadTmdbDetail, loadTmdbSeason, searchTmdb, loadArtworkCache, getCachedArtwork } from '../core/tmdb.js';
+import { state, notify, toggleFavorite, updateFavoritePreferredSource, isFavorite, findSharedProgress, pushRoute, popRoute } from '../core/state.js';
+import { loadTmdbDetail, loadTmdbSeason, searchTmdb, loadArtworkCache, getCachedArtwork, setCustomArtwork } from '../core/tmdb.js';
 import { loadZhuixinDetail } from '../core/zhuixin.js';
 import { findSourceById, loadJsSourceDetail, resolveJsSourcePlay, searchJsSource, parseVodResponse } from '../core/source-runtime.js';
 import { cleanMediaTitle, scoreMatchCandidate, isLikelyTrailer } from '../core/matcher.js';
 import { renderPosterCard, escapeHtml, escapeAttr } from '../components/poster-card.js';
 import { openArtworkViewer } from './artwork-modal.js';
 import { callHost, showToast } from '../core/bridge.js';
+import { logDiag } from '../core/diagnostics.js';
 
 const findSourceCache = new Map(); // normTitle -> { ts, matches }
+const detailSessionCache = new Map(); // `${sourceId}:${id}` -> session snapshot
+
+const SVG_HEART_EMPTY = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>`;
+const SVG_HEART_FILLED = `<svg width="15" height="15" viewBox="0 0 24 24" fill="#f43f5e" stroke="#f43f5e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>`;
+
+function stripLeadingSourcePrefix(text, srcName) {
+  const s = String(text || '').trim();
+  if (!s || !srcName) return s;
+  const esc = srcName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return s.replace(new RegExp(`^${esc}\\s*[·|\\-/]\\s*`, 'i'), '').trim();
+}
 
 function fmtPos(sec) {
   const s = Math.floor(sec || 0);
@@ -39,19 +51,32 @@ function sortSourcesBySpeed(list) {
 
 export async function renderDetail(root, params) {
   const baseItem = params.item;
+  const sessionKey = `${baseItem.sourceId}:${baseItem.id}`;
+  const cachedSession = !params.forceRefresh ? detailSessionCache.get(sessionKey) : null;
+
   await loadArtworkCache();
   const cachedArt = (baseItem.sourceId !== 'tmdb' && !baseItem.isLive && !baseItem.isAudio && !baseItem.isSquare)
     ? getCachedArtwork(baseItem.title, baseItem.year || '')
     : null;
+  const baseSrcObj = findSourceById(baseItem.sourceId);
+  const baseSrcName = baseSrcObj ? (baseSrcObj.customName || baseSrcObj.name) : '';
+  const hasSavedPreferred = Boolean(
+    baseItem.preferredPlaySourceId &&
+    Array.isArray(baseItem.lines) &&
+    baseItem.lines.length > 0
+  );
   let detail = {
     ...baseItem,
-    playSourceId: baseItem.sourceId,
+    playSourceId: hasSavedPreferred ? baseItem.preferredPlaySourceId : baseItem.sourceId,
+    playSourceName: hasSavedPreferred ? (baseItem.preferredPlaySourceName || '') : (baseItem.playSourceName || ''),
     backdrop: (cachedArt?.found && cachedArt.backdrop) ? cachedArt.backdrop : (baseItem.backdrop || ''),
     poster: (cachedArt?.found && cachedArt.poster) ? cachedArt.poster : (baseItem.poster || ''),
     logoUrl: baseItem.logoUrl || cachedArt?.logoUrl || '',
     tmdbRating: cachedArt?.found ? (cachedArt.rating || '') : '',
     _hasTrueBackdrop: !!(cachedArt?.found && cachedArt.backdrop) || baseItem.sourceId === 'tmdb',
-    metaLine: baseItem.subtitle || '',
+    metaLine: hasSavedPreferred && baseItem.preferredPlayRemark
+      ? baseItem.preferredPlayRemark
+      : stripLeadingSourcePrefix(baseItem.subtitle || '', baseSrcName),
     overview: (baseItem.overview && baseItem.overview !== baseItem.subtitle)
       ? baseItem.overview
       : (cachedArt?.overview || cachedArt?.fallback?.overview || '正在加载详情...'),
@@ -62,7 +87,7 @@ export async function renderDetail(root, params) {
     trailers: [],
     artwork: { posters: [], backdrops: [], logos: [] },
     recommendations: [],
-    lines: []
+    lines: hasSavedPreferred ? baseItem.lines : []
   };
   let activeLine = 0;
   let activeArtTab = 'posters';
@@ -71,10 +96,33 @@ export async function renderDetail(root, params) {
   let expandOverview = false;
   let reverseOrder = false;
   let loadingDetail = true;
+  let manualSourceLocked = hasSavedPreferred;
   let autoFinding = false;
   let loadError = '';
   let moreMenuOpen = false;
   const isAlive = () => state.route?.name === 'detail' && state.route?.params?.item === baseItem;
+
+  const saveSessionSnapshot = (loaded = true) => {
+    detailSessionCache.set(sessionKey, {
+      detail: { ...detail },
+      activeLine,
+      reverseOrder,
+      activeSeason,
+      seasonEpisodes: [...seasonEpisodes],
+      manualSourceLocked,
+      loaded
+    });
+  };
+
+  if (cachedSession?.loaded) {
+    detail = { ...cachedSession.detail };
+    activeLine = cachedSession.activeLine || 0;
+    reverseOrder = Boolean(cachedSession.reverseOrder);
+    activeSeason = cachedSession.activeSeason ?? null;
+    seasonEpisodes = Array.isArray(cachedSession.seasonEpisodes) ? [...cachedSession.seasonEpisodes] : [];
+    manualSourceLocked = Boolean(cachedSession.manualSourceLocked);
+    loadingDetail = false;
+  }
 
   const draw = () => {
     const fav = isFavorite(detail);
@@ -155,7 +203,6 @@ export async function renderDetail(root, params) {
               ${detail.sourceId !== 'tmdb' && detail.rating ? `<span class="pill-tag pill-tag-gold">★ ${escapeHtml(detail.rating)}</span>` : ''}
               ${detail.metaLine ? `<span class="pill-tag">${escapeHtml(detail.metaLine)}</span>` : ''}
               ${detail.genres?.length ? `<span class="pill-tag">${escapeHtml(detail.genres.slice(0, 3).join(' / '))}</span>` : ''}
-              ${srcId !== 'tmdb' ? `<span class="pill-tag">片源：${escapeHtml(srcName)}</span>` : ''}
             </div>
             <div class="detail-hero-actions">
               <button class="btn-primary-pill" id="detail-play-btn">
@@ -163,7 +210,7 @@ export async function renderDetail(root, params) {
                 <span>${escapeHtml(mainPlayText)}</span>
               </button>
               <button class="btn-tonal-pill" id="detail-fav-btn">
-                <span>${fav ? '♥' : '♡'}</span>
+                <span style="display:inline-flex;align-items:center;">${fav ? SVG_HEART_FILLED : SVG_HEART_EMPTY}</span>
                 <span>${fav ? '已收藏' : '收藏'}</span>
               </button>
               ${hasLines ? `<button class="btn-tonal-pill" id="detail-find-btn">换片源</button>` : ''}
@@ -316,7 +363,7 @@ export async function renderDetail(root, params) {
     `;
 
     root.querySelector('#detail-back')?.addEventListener('click', () => popRoute());
-    root.querySelector('#detail-retry-load')?.addEventListener('click', () => renderDetail(root, params));
+    root.querySelector('#detail-retry-load')?.addEventListener('click', () => renderDetail(root, { ...params, forceRefresh: true }));
     root.querySelector('#detail-more')?.addEventListener('click', (e) => {
       e.stopPropagation();
       moreMenuOpen = !moreMenuOpen;
@@ -341,7 +388,7 @@ export async function renderDetail(root, params) {
           } else if (act === 'ext' && detail.externalUrl) {
             callHost('system.openExternal', { url: detail.externalUrl });
           } else if (act === 'refresh') {
-            renderDetail(root, params);
+            renderDetail(root, { ...params, forceRefresh: true });
             showToast('正在刷新详情');
           }
         });
@@ -377,11 +424,12 @@ export async function renderDetail(root, params) {
         }
       });
     }
-    root.querySelector('#detail-sort-ep')?.addEventListener('click', () => { reverseOrder = !reverseOrder; draw(); });
+    root.querySelector('#detail-sort-ep')?.addEventListener('click', () => { reverseOrder = !reverseOrder; saveSessionSnapshot(); draw(); });
 
     root.querySelector('#detail-fav-btn')?.addEventListener('click', async () => {
-      const added = await toggleFavorite(detail);
+      const added = await toggleFavorite(detail, true);
       showToast(added ? '已加入收藏' : '已取消收藏');
+      saveSessionSnapshot();
       draw();
     });
 
@@ -408,14 +456,16 @@ export async function renderDetail(root, params) {
 
     root.querySelector('#detail-dl-btn')?.addEventListener('click', async () => {
       if (rawEpisodes.length <= 1) {
-        await enqueueEpisodeDownload(detail, rawEpisodes[0]);
+        const res = await enqueueEpisodeDownload(detail, rawEpisodes[0]);
+        if (res?.ok) showToast(`已加入下载队列：${detail.title}`);
       } else {
-        openBatchDownloadModal(detail, rawEpisodes);
+        const curLineName = (detail.lines || [])[activeLine]?.name || '';
+        openBatchDownloadModal(detail, rawEpisodes, curLineName);
       }
     });
 
     root.querySelectorAll('[data-line-idx]').forEach(btn => {
-      btn.addEventListener('click', () => { activeLine = Number(btn.dataset.lineIdx); draw(); });
+      btn.addEventListener('click', () => { activeLine = Number(btn.dataset.lineIdx); saveSessionSnapshot(); draw(); });
     });
     root.querySelectorAll('[data-ep-idx]').forEach(btn => {
       btn.addEventListener('click', () => playEpisode(Number(btn.dataset.epIdx)));
@@ -433,8 +483,76 @@ export async function renderDetail(root, params) {
     root.querySelectorAll('[data-art-tab]').forEach(btn => {
       btn.addEventListener('click', () => { activeArtTab = btn.dataset.artTab; draw(); });
     });
+    const applyCustomArtwork = async (kind, url) => {
+      if (kind === 'reset') {
+        const restored = await setCustomArtwork(detail.title, detail.year || '', { clear: true });
+        detail.poster = restored?.poster || detail._defaultPoster || baseItem.poster || '';
+        detail.backdrop = restored?.backdrop || detail._defaultBackdrop || '';
+        detail._hasTrueBackdrop = Boolean(detail.backdrop && detail.backdrop !== detail.poster);
+        detail._hasCustomArtwork = false;
+        saveSessionSnapshot();
+        draw();
+        showToast('已恢复默认海报与背景');
+        return;
+      }
+      if (!url) return;
+      if (!detail._defaultPoster && detail.poster) detail._defaultPoster = detail.poster;
+      if (!detail._defaultBackdrop && detail.backdrop) detail._defaultBackdrop = detail.backdrop;
+      if (kind === 'poster') {
+        await setCustomArtwork(detail.title, detail.year || '', { customPoster: url });
+        detail.poster = url;
+        showToast('已设为封面海报');
+      } else if (kind === 'backdrop') {
+        await setCustomArtwork(detail.title, detail.year || '', { customBackdrop: url });
+        detail.backdrop = url;
+        detail._hasTrueBackdrop = true;
+        showToast('已设为详情页背景');
+      }
+      detail._hasCustomArtwork = true;
+      saveSessionSnapshot();
+      draw();
+    };
+
+    const showArtContextMenu = (x, y, imgUrl) => {
+      document.querySelectorAll('.pc-sb-ctx-menu').forEach(m => m.remove());
+      const menu = document.createElement('div');
+      menu.className = 'pc-sb-ctx-menu';
+      menu.style.left = `${Math.min(x, window.innerWidth - 200)}px`;
+      menu.style.top = `${Math.min(y, window.innerHeight - 160)}px`;
+      const addItem = (label, danger, onClick) => {
+        const b = document.createElement('button');
+        b.className = `pc-sb-ctx-item ${danger ? 'is-danger' : ''}`;
+        b.textContent = label;
+        b.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          menu.remove();
+          onClick();
+        });
+        menu.appendChild(b);
+      };
+      addItem('设为封面海报', false, () => applyCustomArtwork('poster', imgUrl));
+      addItem('设为详情页背景', false, () => applyCustomArtwork('backdrop', imgUrl));
+      const curArt = getCachedArtwork(detail.title, detail.year || '');
+      if (detail._hasCustomArtwork || curArt?.customPoster || curArt?.customBackdrop) {
+        const sep = document.createElement('div');
+        sep.className = 'pc-sb-ctx-divider';
+        menu.appendChild(sep);
+        addItem('恢复默认海报 / 背景', true, () => applyCustomArtwork('reset', ''));
+      }
+      document.body.appendChild(menu);
+      const close = () => { menu.remove(); window.removeEventListener('click', close); window.removeEventListener('contextmenu', close); };
+      setTimeout(() => { window.addEventListener('click', close); window.addEventListener('contextmenu', close); }, 10);
+    };
+
     root.querySelectorAll('[data-open-art]').forEach(el => {
-      el.addEventListener('click', () => openArtworkViewer(detail.title, detail.artwork, activeArtTab));
+      el.addEventListener('click', () => openArtworkViewer(detail.title, detail.artwork, activeArtTab, { onApplyArtwork: applyCustomArtwork }));
+      el.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const artIdx = Number(el.dataset.openArt || 0);
+        const imgUrl = (detail.artwork[activeArtTab] || [])[artIdx] || '';
+        if (imgUrl) showArtContextMenu(e.clientX, e.clientY, imgUrl);
+      });
     });
     root.querySelectorAll('[data-search-cast]').forEach(el => {
       el.addEventListener('click', () => {
@@ -465,18 +583,35 @@ export async function renderDetail(root, params) {
     });
   };
 
-  function applyMountedSource(mounted, silent = false) {
+  function applyMountedSource(mounted, silent = false, isManual = true) {
     detail.lines = mounted.lines || [];
     detail.playSourceId = mounted.sourceId;
     detail.playSourceName = mounted.sourceName;
+    detail.preferredPlaySourceId = mounted.sourceId;
+    detail.preferredPlaySourceName = mounted.sourceName;
+    const totalEps = detail.lines.reduce((sum, l) => sum + (l.episodes?.length || 0), 0);
+    const nextMeta = stripLeadingSourcePrefix(mounted.remark || '', mounted.sourceName)
+      || (totalEps > 0 ? `共 ${totalEps} 集` : '');
+    if (nextMeta) {
+      detail.metaLine = nextMeta;
+      detail.preferredPlayRemark = nextMeta;
+    }
+    if (isManual) manualSourceLocked = true;
     activeLine = 0;
     reverseOrder = false;
+    updateFavoritePreferredSource(detail, {
+      preferredPlaySourceId: detail.preferredPlaySourceId,
+      preferredPlaySourceName: detail.preferredPlaySourceName,
+      preferredPlayRemark: detail.preferredPlayRemark,
+      lines: detail.lines
+    }).catch(() => {});
+    saveSessionSnapshot();
     draw();
     if (!silent) showToast(`已挂载「${mounted.sourceName}」· ${detail.lines.length} 条线路`);
   }
 
   async function autoFindBestSource() {
-    if (detail.lines.length > 0 || detail.isLive || detail.isAudio || detail.isSquare) return;
+    if (manualSourceLocked || detail.lines.length > 0 || detail.isLive || detail.isAudio || detail.isSquare) return;
     if (!isAlive()) return;
 
     const cacheKey = cleanMediaTitle(detail.title).toLowerCase();
@@ -488,7 +623,7 @@ export async function renderDetail(root, params) {
       for (const m of sorted.slice(0, 3)) {
         if (!isAlive() || detail.lines.length > 0) return;
         if (m.lines?.length > 0) {
-          applyMountedSource({ sourceId: m.sourceId, sourceName: m.sourceName, lines: m.lines }, true);
+          applyMountedSource({ sourceId: m.sourceId, sourceName: m.sourceName, lines: m.lines, remark: m.remark }, true, false);
           return;
         }
         if (m.kind === 'js') {
@@ -499,7 +634,7 @@ export async function renderDetail(root, params) {
             ]);
             if (d?.lines?.length > 0 && isAlive() && detail.lines.length === 0) {
               m.lines = d.lines;
-              applyMountedSource({ sourceId: m.sourceId, sourceName: m.sourceName, lines: d.lines }, true);
+              applyMountedSource({ sourceId: m.sourceId, sourceName: m.sourceName, lines: d.lines, remark: m.remark }, true, false);
               return;
             }
           } catch { }
@@ -522,11 +657,11 @@ export async function renderDetail(root, params) {
     let mounted = false;
 
     const tryMount = (m) => {
-      if (mounted || !isAlive() || detail.lines.length > 0) return false;
+      if (mounted || manualSourceLocked || !isAlive() || detail.lines.length > 0) return false;
       if (!m?.lines?.length || isLikelyTrailer(m.title)) return false;
       mounted = true;
       autoFinding = false;
-      applyMountedSource({ sourceId: m.sourceId, sourceName: m.sourceName, lines: m.lines }, true);
+      applyMountedSource({ sourceId: m.sourceId, sourceName: m.sourceName, lines: m.lines, remark: m.remark }, true, false);
       return true;
     };
 
@@ -718,33 +853,58 @@ export async function renderDetail(root, params) {
         activeSeason = detail.seasons[0].seasonNumber;
         seasonEpisodes = await loadTmdbSeason(tmdb.id, activeSeason).catch(() => []);
       }
-      if (state.route?.name === 'detail') draw();
+      if (state.route?.name === 'detail') {
+        saveSessionSnapshot(true);
+        draw();
+      }
     } catch { }
   }
 
   draw();
+  if (cachedSession?.loaded) return;
 
   try {
     if (baseItem.sourceId === 'tmdb') {
       const full = await loadTmdbDetail(baseItem.mediaType || 'movie', baseItem.id);
-      detail = { ...detail, ...full, playSourceId: 'tmdb' };
+      const keepLines = manualSourceLocked ? detail.lines : (full?.lines || detail.lines);
+      const keepPlayId = manualSourceLocked ? detail.playSourceId : 'tmdb';
+      const keepPlayName = manualSourceLocked ? detail.playSourceName : detail.playSourceName;
+      const keepMeta = manualSourceLocked ? detail.metaLine : (full?.metaLine || detail.metaLine);
+      detail = { ...detail, ...full, lines: keepLines, playSourceId: keepPlayId, playSourceName: keepPlayName, metaLine: keepMeta };
       if (detail.seasons.length > 0) {
         activeSeason = detail.seasons[0].seasonNumber;
         seasonEpisodes = await loadTmdbSeason(detail.id, activeSeason).catch(() => []);
       }
     } else if (baseItem.sourceId === 'zhuixin') {
       const full = await loadZhuixinDetail(baseItem.id);
-      if (full) detail = { ...detail, ...full, playSourceId: 'zhuixin' };
+      if (full) {
+        detail = {
+          ...detail,
+          ...full,
+          lines: manualSourceLocked ? detail.lines : (full.lines || detail.lines),
+          playSourceId: manualSourceLocked ? detail.playSourceId : 'zhuixin',
+          playSourceName: manualSourceLocked ? detail.playSourceName : detail.playSourceName
+        };
+      }
       enrichWithTmdb();
     } else if (baseItem.raw && baseItem.raw.vod_play_url) {
-      detail.lines = parseVodPlayUrls(baseItem.raw.vod_play_from, baseItem.raw.vod_play_url);
+      if (!manualSourceLocked)
+        detail.lines = parseVodPlayUrls(baseItem.raw.vod_play_from, baseItem.raw.vod_play_url);
       detail.overview = baseItem.raw.vod_content?.replace(/<[^>]+>/g, '') || detail.overview;
       enrichWithTmdb();
     } else {
       const jsSrc = findSourceById(baseItem.sourceId);
       if (jsSrc) {
         const res = await loadJsSourceDetail(jsSrc, baseItem);
-        if (res) detail = { ...detail, ...res, playSourceId: baseItem.sourceId };
+        if (res) {
+          detail = {
+            ...detail,
+            ...res,
+            lines: manualSourceLocked ? detail.lines : (res.lines || detail.lines),
+            playSourceId: manualSourceLocked ? detail.playSourceId : baseItem.sourceId,
+            playSourceName: manualSourceLocked ? detail.playSourceName : detail.playSourceName
+          };
+        }
       }
       enrichWithTmdb();
     }
@@ -757,99 +917,304 @@ export async function renderDetail(root, params) {
   } finally {
     loadingDetail = false;
     if (isAlive()) {
+      saveSessionSnapshot(true);
       draw();
-      if (detail.lines.length === 0) autoFindBestSource();
+      if (!manualSourceLocked && detail.lines.length === 0) autoFindBestSource();
     }
   }
 }
 
-async function enqueueEpisodeDownload(detail, ep) {
-  if (!ep?.url && !ep?.link) return showToast('暂无可下载资源');
+function cleanDownloadError(err) {
+  const raw = String(err?.message || err || '').trim();
+  if (!raw) return '暂不支持下载';
+  const jsonMatch = raw.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const obj = JSON.parse(jsonMatch[0]);
+      if (obj?.message) return String(obj.message);
+    } catch { }
+  }
+  return raw.replace(/^[A-Z0-9_]+:\s*/i, '').slice(0, 80);
+}
+
+function pickBestDownloadStream(streams) {
+  if (!Array.isArray(streams) || streams.length === 0) return null;
+  const valid = streams.filter(s => s && (s.url || s.manifest));
+  if (valid.length === 0) return null;
+  const score = (s) => {
+    const label = `${s.quality || ''} ${s.name || ''} ${s.title || ''} ${s.url || ''}`.toUpperCase();
+    let v = 50;
+    if (/4K|2160|UHD/.test(label)) v = 400;
+    else if (/2K|1440/.test(label)) v = 300;
+    else if (/蓝光|藍光|1080/.test(label)) v = 200;
+    else if (/720|超清/.test(label)) v = 100;
+    if (s.url && /\.(MP4|MKV)(\?|$)/i.test(s.url)) v += 10;
+    return v;
+  };
+  return [...valid].sort((a, b) => score(b) - score(a))[0];
+}
+
+async function enqueueEpisodeDownload(detail, ep, { silent = false } = {}) {
+  if (!ep?.url && !ep?.link) {
+    logDiag('warn', 'download', `${detail.title} (${ep?.title || '未知集'}): 暂无可下载资源`);
+    if (!silent) showToast('暂无可下载资源');
+    return { ok: false, error: '暂无可下载资源' };
+  }
   let dlUrl = ep.url || '';
   let dlHeaders = ep.headers || {};
+  let dlManifest = '';
+  let dlBaseUrl = '';
   const srcId = detail.playSourceId || detail.sourceId;
   if (!dlUrl && ep.link) {
-    try {
-      const src = findSourceById(srcId);
-      if (src) {
-        const resolved = await resolveJsSourcePlay(src, ep, { purpose: 'download' });
-        if (resolved.length > 0 && resolved[0].url) {
-          dlUrl = resolved[0].url;
-          dlHeaders = resolved[0].headers || {};
+    const src = findSourceById(srcId);
+    if (src) {
+      let resolved = [];
+      let lastErr = null;
+      try {
+        resolved = await resolveJsSourcePlay(src, ep, { purpose: 'download' });
+      } catch (e) {
+        lastErr = e;
+      }
+      let picked = pickBestDownloadStream(resolved);
+      if (!picked) {
+        try {
+          resolved = await resolveJsSourcePlay(src, ep, {});
+          picked = pickBestDownloadStream(resolved);
+        } catch (e2) {
+          lastErr = lastErr || e2;
         }
       }
-    } catch (e) {
-      showToast(`解析下载失败 (${ep.title}): ${e.message}`);
-      return false;
+      if (picked?.cencDash || picked?.cenc) {
+        const msg = '该源为加密防盗流，暂不支持离线下载';
+        logDiag('warn', 'download', `${detail.title} (${ep.title}): ${msg}`);
+        if (!silent) showToast(`${ep.title}：${msg}`);
+        return { ok: false, error: msg };
+      }
+      if (picked && (picked.url || picked.manifest)) {
+        dlUrl = picked.url || '';
+        dlHeaders = picked.headers || {};
+        dlManifest = picked.manifest || '';
+        dlBaseUrl = picked.baseUrl || dlUrl;
+      } else {
+        const msg = cleanDownloadError(lastErr || '解析播放地址失败');
+        logDiag('error', 'download', `${detail.title} (${ep.title}): ${msg}`);
+        if (!silent) showToast(`下载解析失败 (${ep.title}): ${msg}`);
+        return { ok: false, error: msg };
+      }
     }
   }
-  if (!dlUrl) {
-    showToast(`${ep.title} 不支持直链或 M3U8 下载`);
-    return false;
+  if (!dlUrl && !dlManifest) {
+    logDiag('warn', 'download', `${detail.title} (${ep.title}): 不支持直链或 M3U8 下载`);
+    if (!silent) showToast(`${ep.title} 不支持直链或 M3U8 下载`);
+    return { ok: false, error: '不支持直链或 M3U8 下载' };
   }
-  await callHost('downloads.start', {
-    title: `${detail.title}_${ep.title}`,
-    url: dlUrl,
-    headers: dlHeaders,
-    poster: detail.poster
-  });
-  return true;
+  try {
+    await callHost('downloads.start', {
+      title: `${detail.title}_${ep.title}`,
+      seriesTitle: detail.title,
+      episodeTitle: ep.title,
+      url: dlUrl,
+      manifest: dlManifest || undefined,
+      baseUrl: dlBaseUrl || undefined,
+      headers: dlHeaders,
+      poster: detail.poster
+    });
+    return { ok: true };
+  } catch (err) {
+    const msg = cleanDownloadError(err);
+    logDiag('error', 'download', `${detail.title} (${ep.title}): 启动下载失败 - ${msg}`);
+    if (!silent) showToast(`启动下载失败: ${msg}`);
+    return { ok: false, error: msg };
+  }
 }
 
-function openBatchDownloadModal(detail, episodes) {
+async function openBatchDownloadModal(detail, episodes, lineName = '') {
   const modalRoot = document.getElementById('modal-root');
   if (!modalRoot) return;
-  const selected = new Set([0]);
+
+  let existingList = [];
+  try { existingList = (await callHost('downloads.list')) || []; } catch { }
+  const existingMap = new Map();
+  for (const d of existingList) {
+    const epKey = d.seriesTitle === detail.title && d.episodeTitle
+      ? d.episodeTitle
+      : (String(d.title || '').startsWith(`${detail.title}_`) ? String(d.title).slice(detail.title.length + 1) : '');
+    if (epKey && !existingMap.has(epKey)) existingMap.set(epKey, d.status);
+  }
+
+  const isLockedEp = (ep) => {
+    const st = existingMap.get(ep.title);
+    return st === 'completed' || st === 'downloading' || st === 'queued';
+  };
+
+  const firstAvail = episodes.findIndex(ep => !isLockedEp(ep));
+  const selected = new Set(firstAvail >= 0 ? [firstAvail] : []);
+  let lastClickedIdx = firstAvail >= 0 ? firstAvail : 0;
+  let rangeStart = 1;
+  let rangeEnd = Math.min(episodes.length, 20);
 
   const render = () => {
     modalRoot.innerHTML = `
       <div class="modal-backdrop" id="dl-batch-backdrop">
-        <div class="sheet-card">
+        <div class="sheet-card" style="max-width:620px;">
           <div class="sheet-handle"></div>
           <div class="sheet-head">
-            <button class="sheet-done-btn" id="dl-batch-toggle-all" style="justify-self:start;">${selected.size === episodes.length ? '全不选' : '全选'}</button>
-            <div class="sheet-title">选择下载集数</div>
+            <button class="sheet-done-btn" id="dl-batch-open-dir" style="justify-self:start;">打开目录</button>
+            <div class="sheet-title" style="text-align:center;">
+              <div>选择下载集数</div>
+              <div style="font-size:11.5px;font-weight:400;color:var(--text-secondary);margin-top:2px;">
+                ${lineName ? `${escapeHtml(lineName)} · ` : ''}共 ${episodes.length} 集
+              </div>
+            </div>
             <button class="sheet-done-btn" id="dl-batch-close">关闭</button>
           </div>
           <div class="sheet-body">
-            <div class="episode-grid" style="max-height:52vh;overflow-y:auto;margin-bottom:16px;">
-              ${episodes.map((ep, i) => `
-                <button class="episode-chip ${selected.has(i) ? 'is-active' : ''}" data-dl-ep="${i}">${escapeHtml(ep.title)}</button>
-              `).join('')}
+            <div class="dl-batch-tools">
+              <button class="chip-btn" id="dl-act-avail" style="height:28px;font-size:12px;">全选未下</button>
+              <button class="chip-btn" id="dl-act-first10" style="height:28px;font-size:12px;">前 10 集</button>
+              <button class="chip-btn" id="dl-act-last10" style="height:28px;font-size:12px;">最新 10 集</button>
+              <button class="chip-btn" id="dl-act-invert" style="height:28px;font-size:12px;">反选</button>
+              <button class="chip-btn" id="dl-act-clear" style="height:28px;font-size:12px;">清空</button>
             </div>
-            <button class="btn-primary-pill" id="dl-batch-confirm" style="width:100%;">加入下载队列 (${selected.size} 集)</button>
+            <div class="dl-range-row">
+              <span>区间选集：第</span>
+              <input id="dl-range-start" type="number" min="1" max="${episodes.length}" value="${rangeStart}" />
+              <span>至</span>
+              <input id="dl-range-end" type="number" min="1" max="${episodes.length}" value="${rangeEnd}" />
+              <span>集</span>
+              <button class="btn-tonal-pill" id="dl-range-apply" style="height:28px;padding:0 12px;font-size:12px;">选中区间</button>
+            </div>
+            <div class="episode-grid" style="max-height:46vh;overflow-y:auto;margin-bottom:14px;">
+              ${episodes.map((ep, i) => {
+                const st = existingMap.get(ep.title);
+                const locked = st === 'completed' || st === 'downloading' || st === 'queued';
+                const badge = st === 'completed' ? '已下' : (st === 'downloading' || st === 'queued' ? '队列' : '');
+                return `
+                  <button class="episode-chip ${selected.has(i) ? 'is-active' : ''} ${locked ? 'is-downloaded' : ''}" data-dl-ep="${i}" title="${locked ? '已在下载列表或已下载' : '点击选择，按住 Shift 可连选'}">
+                    <span>${escapeHtml(ep.title)}</span>
+                    ${badge ? `<span class="dl-ep-badge">${badge}</span>` : ''}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+              <span style="font-size:12px;color:var(--text-muted);">提示：按住 Shift 点击可连续选集</span>
+              <button class="btn-primary-pill" id="dl-batch-confirm" style="min-width:170px;">下载已选 (${selected.size} 集)</button>
+            </div>
           </div>
         </div>
       </div>
     `;
+
     modalRoot.querySelector('#dl-batch-close')?.addEventListener('click', () => { modalRoot.innerHTML = ''; });
+    modalRoot.querySelector('#dl-batch-open-dir')?.addEventListener('click', () => callHost('downloads.openFolder'));
     modalRoot.querySelector('#dl-batch-backdrop')?.addEventListener('click', (e) => {
       if (e.target.id === 'dl-batch-backdrop') modalRoot.innerHTML = '';
     });
-    modalRoot.querySelector('#dl-batch-toggle-all')?.addEventListener('click', () => {
-      if (selected.size === episodes.length) selected.clear();
-      else episodes.forEach((_, i) => selected.add(i));
+
+    modalRoot.querySelector('#dl-act-avail')?.addEventListener('click', () => {
+      selected.clear();
+      episodes.forEach((ep, i) => { if (!isLockedEp(ep)) selected.add(i); });
       render();
     });
+    modalRoot.querySelector('#dl-act-first10')?.addEventListener('click', () => {
+      selected.clear();
+      for (let i = 0; i < Math.min(10, episodes.length); i++) {
+        if (!isLockedEp(episodes[i])) selected.add(i);
+      }
+      render();
+    });
+    modalRoot.querySelector('#dl-act-last10')?.addEventListener('click', () => {
+      selected.clear();
+      for (let i = Math.max(0, episodes.length - 10); i < episodes.length; i++) {
+        if (!isLockedEp(episodes[i])) selected.add(i);
+      }
+      render();
+    });
+    modalRoot.querySelector('#dl-act-invert')?.addEventListener('click', () => {
+      episodes.forEach((ep, i) => {
+        if (isLockedEp(ep)) return;
+        if (selected.has(i)) selected.delete(i);
+        else selected.add(i);
+      });
+      render();
+    });
+    modalRoot.querySelector('#dl-act-clear')?.addEventListener('click', () => {
+      selected.clear();
+      render();
+    });
+
+    const applyRange = () => {
+      const sVal = Number(modalRoot.querySelector('#dl-range-start')?.value || 1);
+      const eVal = Number(modalRoot.querySelector('#dl-range-end')?.value || episodes.length);
+      rangeStart = Math.max(1, Math.min(episodes.length, sVal));
+      rangeEnd = Math.max(1, Math.min(episodes.length, eVal));
+      const lo = Math.min(rangeStart, rangeEnd) - 1;
+      const hi = Math.max(rangeStart, rangeEnd) - 1;
+      for (let i = lo; i <= hi; i++) {
+        if (!isLockedEp(episodes[i])) selected.add(i);
+      }
+      render();
+    };
+    modalRoot.querySelector('#dl-range-apply')?.addEventListener('click', applyRange);
+    modalRoot.querySelector('#dl-range-end')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') applyRange();
+    });
+
     modalRoot.querySelectorAll('[data-dl-ep]').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
         const idx = Number(btn.dataset.dlEp);
-        if (selected.has(idx)) selected.delete(idx);
-        else selected.add(idx);
+        if (isLockedEp(episodes[idx])) return showToast('该集已在下载队列或已下载');
+        if (e.shiftKey && lastClickedIdx !== null && lastClickedIdx >= 0 && lastClickedIdx < episodes.length) {
+          const lo = Math.min(lastClickedIdx, idx);
+          const hi = Math.max(lastClickedIdx, idx);
+          const targetAdd = !selected.has(idx);
+          for (let k = lo; k <= hi; k++) {
+            if (isLockedEp(episodes[k])) continue;
+            if (targetAdd) selected.add(k);
+            else selected.delete(k);
+          }
+        } else {
+          if (selected.has(idx)) selected.delete(idx);
+          else selected.add(idx);
+        }
+        lastClickedIdx = idx;
         render();
       });
     });
+
     modalRoot.querySelector('#dl-batch-confirm')?.addEventListener('click', async () => {
       if (selected.size === 0) return showToast('请至少选择一集');
       const indices = [...selected].sort((a, b) => a - b);
       modalRoot.innerHTML = '';
-      showToast(`正在加入 ${indices.length} 个下载任务...`);
+      showToast(`正在解析并加入 ${indices.length} 个下载任务...`);
+
       let ok = 0;
-      for (const idx of indices) {
-        const res = await enqueueEpisodeDownload(detail, episodes[idx]);
-        if (res) ok++;
+      let fail = 0;
+      let firstErr = '';
+      let cursor = 0;
+      const workerCount = Math.min(3, indices.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < indices.length) {
+          const idx = indices[cursor++];
+          const res = await enqueueEpisodeDownload(detail, episodes[idx], { silent: true });
+          if (res?.ok) {
+            ok++;
+          } else {
+            fail++;
+            if (!firstErr && res?.error) firstErr = res.error;
+          }
+        }
+      });
+      await Promise.all(workers);
+
+      if (ok > 0 && fail === 0) {
+        showToast(`已加入 ${ok} 个下载任务`);
+      } else if (ok > 0 && fail > 0) {
+        showToast(`已加入 ${ok} 个任务，${fail} 集解析失败`);
+      } else {
+        showToast(`下载失败：${firstErr || '该源暂不支持解析'}`, 3200);
       }
-      if (ok > 0) showToast(`已加入 ${ok} 个下载任务`);
     });
   };
   render();

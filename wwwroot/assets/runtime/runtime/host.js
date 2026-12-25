@@ -147,7 +147,7 @@ let source=null,settings={},settingsInitialized=false,ready=false,invocationRefr
 const chains=new Map();
 function freeze(v){if(v&&typeof v==='object'){Object.values(v).forEach(freeze);Object.freeze(v);}return v;}
 function clone(v){return JSON.parse(JSON.stringify(v));}
-function fail(code,message,details){assert.ok(['CONFIG_REQUIRED','AUTH_REQUIRED','NETWORK','RATE_LIMITED','NOT_FOUND','UNSUPPORTED','INVALID_RESPONSE','CANCELLED','TIMEOUT','INTERACTION_REQUIRED','BROWSER_REJECTED','SESSION_SYNC_FAILED','SESSION_CHANGED'].includes(code));text(message,800);throw Error('WBX_ERROR:'+JSON.stringify({code,message,sourceId:source?.id||"",details:details||{}}));}
+function fail(code,message,details){assert.ok(['CONFIG_REQUIRED','AUTH_REQUIRED','NETWORK','RATE_LIMITED','NOT_FOUND','UNSUPPORTED','INVALID_RESPONSE','CANCELLED','TIMEOUT','INTERACTION_REQUIRED','BROWSER_REJECTED','SESSION_SYNC_FAILED','SESSION_CHANGED'].includes(code));text(message,800);throw Error('MHT_ERROR:'+JSON.stringify({code,message,sourceId:source?.id||"",details:details||{}}));}
 function fieldParams(definitions){return definitions.map(f=>({name:f.key,title:f.label,type:f.type==='select'?'enumeration':f.type,
  required:!!f.required,value:own(f,'default')?String(f.default):undefined,enumOptions:(f.options||[]).map(o=>({title:o.label,value:o.value,...(own(o,'home')?{home:o.home}:{})})),
  belongTo:f.showWhen?[{paramName:f.showWhen.key,value:own(f.showWhen,'equals')?[String(f.showWhen.equals)]:f.showWhen.oneOf.map(String)}]:[],
@@ -207,7 +207,7 @@ function context(followRedirects=true){
   html:backendHtml,binary:backendBinary,
   crypto:Object.freeze(Object.assign({},backendCrypto,{rsaEncrypt:(t,k)=>sync('crypto.rsa',{text:String(t),key:k}),rsaDecrypt:(t,k)=>sync('crypto.rsa',{text:String(t),key:k,decrypt:true})})),
   compute:Object.freeze({run:o=>asyncCall('compute',{code:o.code,input:o.input,binaries:o.binaries,timeout:(o.timeoutMs||60000)/1000})}),
-  browser:Object.freeze({run:o=>{assert.ok(source.api==='1.5'&&source.requires?.includes('browserSession'),'网页会话需要 API 1.5 和 browserSession 声明');assert.ok(backendCapabilities.browserSession,'当前宿主缺少网页会话能力');return asyncCall('browser',clone(o)).catch(e=>{const raw=String(e.message||'');const start=raw.indexOf('WBX_BROWSER:');if(start>=0){try{const error=JSON.parse(raw.slice(start+12));fail(error.code,error.message,error.details);}catch(parsed){if(String(parsed.message).includes('WBX_ERROR:'))throw parsed;}}throw e;});}}),
+  browser:Object.freeze({run:o=>{assert.ok(source.api==='1.5'&&source.requires?.includes('browserSession'),'网页会话需要 API 1.5 和 browserSession 声明');assert.ok(backendCapabilities.browserSession,'当前宿主缺少网页会话能力');return asyncCall('browser',clone(o)).catch(e=>{const raw=String(e.message||'');const start=raw.indexOf('MHT_BROWSER:');if(start>=0){try{const error=JSON.parse(raw.slice(start+12));fail(error.code,error.message,error.details);}catch(parsed){if(String(parsed.message).includes('MHT_ERROR:'))throw parsed;}}throw e;});}}),
   dom:Object.freeze({userAgent:()=>{assert.ok(source.requires?.includes('dom')&&backendCapabilities.dom,'缺少声明或 DOM 验证能力');return asyncCall('dom.userAgent',{});},run:o=>{assert.ok(source.requires?.includes('dom')&&backendCapabilities.dom,'缺少声明或 DOM 验证能力');keys(o,['code','codeBase64','compression','messageType','errorType','userAgent','timeoutMs','images']);if(own(o,'images')){assert.ok(['none','blob'].includes(o.images),'DOM 图片模式无效');assert.ok(o.images!=='blob'||backendCapabilities.domBlobImages,'宿主缺少 DOM 本地 Blob 图片能力，请更新应用');}const p=clone(o);delete p.timeoutMs;p.timeout=(o.timeoutMs??20000)/1000;assert.ok(Number.isInteger(p.timeout)&&p.timeout>=1&&p.timeout<=30,'DOM 时限无效');return asyncCall('dom',p);}})
  });
 }
@@ -264,10 +264,8 @@ async function browse(p,search){
  sync('native.chain.put',{key,page:number+1,cursor:result.nextCursor,reset:false});
  return {items:result.items.map(entry),hasMore:result.nextCursor!==null,filters:fieldParams(definitions)};
 }
-const _legacyNs=['We','Box'].join('');
-const _legacyScheme=_legacyNs.toLowerCase();
-const _epPrefixes=['mht:episode:','wbx:episode:',_legacyScheme+':episode:'];
-const _ctPrefixes=['mht:content:','wbx:content:',_legacyScheme+':content:'];
+const _epPrefixes=['mht:episode:'];
+const _ctPrefixes=['mht:content:'];
 function identity(link){
  const pf=typeof link==='string'?_epPrefixes.find(x=>link.startsWith(x)):'';
  assert.ok(!!pf);
@@ -282,7 +280,6 @@ globalThis.MeiHao=Object.freeze({define(s){
  ['callSync','callAsync','http','tmdb','sharedCache','compute'].forEach(k=>{try{delete globalThis.Widget[k];}catch(_){}});
  ['callSwiftSync','callSwiftAsync'].forEach(k=>{try{if(!delete globalThis[k])globalThis[k]=undefined;}catch(_){try{globalThis[k]=undefined;}catch(__){}}});
 }});
-globalThis[_legacyNs]=globalThis.MeiHao;
 globalThis.__wbHasSource=()=>!!source;globalThis.__wbPolicy=()=>source?JSON.stringify({allowHttp:!!source.allowHttp,requires:Array.isArray(source.requires)?source.requires.slice():[]}):'';
 globalThis.__wbMetadata=()=>JSON.stringify(metadata());
 globalThis.__wbSetRefresh=value=>{invocationRefresh=!!value;};

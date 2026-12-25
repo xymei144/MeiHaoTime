@@ -2,7 +2,7 @@ import { callHost } from './bridge.js';
 import { state } from './state.js';
 import { logDiag } from './diagnostics.js';
 
-const MATCH_STORE_KEY = 'wb_danmaku_matches';
+const MATCH_STORE_KEY = 'mht_danmaku_matches';
 
 export function getSavedDanmakuMatch(workKey) {
   try {

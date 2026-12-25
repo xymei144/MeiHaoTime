@@ -59,10 +59,10 @@ const CODE_MESSAGES = {
 
 export function formatSourceError(err) {
   const raw = String(err?.message || err || '未知错误');
-  const wbxIdx = raw.indexOf('WBX_ERROR:');
-  if (wbxIdx >= 0) {
+  const mhtIdx = raw.indexOf('MHT_ERROR:');
+  if (mhtIdx >= 0) {
     try {
-      const parsed = JSON.parse(raw.slice(wbxIdx + 10));
+      const parsed = JSON.parse(raw.slice(mhtIdx + 10));
       return parsed.message || CODE_MESSAGES[parsed.code] || raw;
     } catch { }
   }

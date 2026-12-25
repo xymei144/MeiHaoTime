@@ -77,10 +77,52 @@ export function getCachedArtwork(title = '', year = '') {
     const entry = artworkCache.get(k);
     if (entry && isArtworkEntryValid(entry, now)) {
       entry.lastAccess = now;
+      if (entry.customPoster || entry.customBackdrop) {
+        return {
+          ...entry,
+          found: true,
+          poster: entry.customPoster || entry.poster || '',
+          backdrop: entry.customBackdrop || entry.backdrop || ''
+        };
+      }
       return entry;
     }
   }
   return null;
+}
+
+export async function setCustomArtwork(title = '', year = '', patch = {}) {
+  await loadArtworkCache();
+  const keyWithYear = makeArtworkKey(title, year);
+  const keyNoYear = makeArtworkKey(title, '');
+  const key = keyWithYear || keyNoYear;
+  if (!key) return null;
+  const now = Date.now();
+  const prev = artworkCache.get(key) || (keyNoYear ? artworkCache.get(keyNoYear) : null) || {};
+  let next;
+  if (patch.clear) {
+    const { customPoster, customBackdrop, ...rest } = prev;
+    next = { ...rest, ts: rest.ts || now, lastAccess: now };
+    if (!next.poster && !next.backdrop && !next.fallback) {
+      artworkCache.delete(key);
+      if (keyNoYear && keyNoYear !== key) artworkCache.delete(keyNoYear);
+      scheduleSaveArtworkCache();
+      return null;
+    }
+  } else {
+    next = {
+      ...prev,
+      found: true,
+      ts: prev.ts || now,
+      lastAccess: now,
+      customPoster: patch.customPoster !== undefined ? patch.customPoster : prev.customPoster,
+      customBackdrop: patch.customBackdrop !== undefined ? patch.customBackdrop : prev.customBackdrop
+    };
+  }
+  artworkCache.set(key, next);
+  if (keyNoYear && keyNoYear !== key) artworkCache.set(keyNoYear, next);
+  scheduleSaveArtworkCache();
+  return getCachedArtwork(title, year);
 }
 
 export async function saveSourceFallbackArtwork(title = '', year = '', patch = {}) {

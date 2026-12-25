@@ -14,6 +14,7 @@ public sealed class LocalMediaProxy : IDisposable
     private readonly StoragePaths _paths;
     private readonly HttpListener _listener = new();
     private readonly HttpClient _http;
+    private readonly HttpClient _streamHttp;
     private readonly CancellationTokenSource _cts = new();
     private readonly ConcurrentDictionary<string, (string Manifest, string BaseUrl, string? HeadersB64)> _memoryHls = new();
     private readonly string _iconCacheDir;
@@ -43,6 +44,7 @@ public sealed class LocalMediaProxy : IDisposable
             ServerCertificateCustomValidationCallback = (_, _, _, _) => true
         };
         _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
+        _streamHttp = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
     private HttpClient GetOrCreateProxyClient(string proxyUrl)
@@ -62,7 +64,7 @@ public sealed class LocalMediaProxy : IDisposable
                 UseProxy = true,
                 ServerCertificateCustomValidationCallback = (_, _, _, _) => true
             };
-            _proxyHttp = new HttpClient(h) { Timeout = TimeSpan.FromSeconds(10) };
+            _proxyHttp = new HttpClient(h) { Timeout = Timeout.InfiniteTimeSpan };
             _proxyHttpUrl = proxyUrl;
             return _proxyHttp;
         }
@@ -459,7 +461,8 @@ public sealed class LocalMediaProxy : IDisposable
             try
             {
                 using var msg = BuildMsg();
-                upstream = await _http.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                using var headCts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                upstream = await _streamHttp.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, headCts.Token).ConfigureAwait(false);
             }
             catch { }
 
@@ -470,7 +473,8 @@ public sealed class LocalMediaProxy : IDisposable
                 {
                     var pClient = GetOrCreateProxyClient(lp);
                     using var msg2 = BuildMsg();
-                    var pRes = await pClient.SendAsync(msg2, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                    using var headCts2 = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                    var pRes = await pClient.SendAsync(msg2, HttpCompletionOption.ResponseHeadersRead, headCts2.Token).ConfigureAwait(false);
                     if (pRes.IsSuccessStatusCode || upstream == null)
                     {
                         upstream?.Dispose();
@@ -709,5 +713,6 @@ public sealed class LocalMediaProxy : IDisposable
         try { _listener.Stop(); } catch { }
         try { _listener.Close(); } catch { }
         _http.Dispose();
+        _streamHttp.Dispose();
     }
 }

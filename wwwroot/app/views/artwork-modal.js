@@ -1,6 +1,6 @@
 import { escapeHtml, escapeAttr } from '../components/poster-card.js';
 
-export function openArtworkViewer(title, artwork, initialTab = 'posters') {
+export function openArtworkViewer(title, artwork, initialTab = 'posters', opts = {}) {
   const modalRoot = document.getElementById('modal-root');
   if (!modalRoot) return;
 
@@ -58,7 +58,12 @@ export function openArtworkViewer(title, artwork, initialTab = 'posters') {
               <button class="chip-btn ${t.id === activeTab ? 'is-active' : ''}" data-art-tab="${t.id}">${t.label}</button>
             `).join('')}
           </div>
-          <span style="width:120px;"></span>
+          <div style="display:flex;gap:8px;min-width:120px;justify-content:flex-end;">
+            ${opts?.onApplyArtwork && currentUrl ? `
+              <button class="chip-btn" id="art-set-poster" style="height:30px;padding:0 12px;font-size:12px;">设为海报</button>
+              <button class="chip-btn" id="art-set-backdrop" style="height:30px;padding:0 12px;font-size:12px;">设为背景</button>
+            ` : ''}
+          </div>
         </div>
       </div>
     `;
@@ -97,6 +102,12 @@ export function openArtworkViewer(title, artwork, initialTab = 'posters') {
       resetTransform();
       index = (index + 1) % list.length;
       draw();
+    });
+    modalRoot.querySelector('#art-set-poster')?.addEventListener('click', () => {
+      if (currentUrl && opts?.onApplyArtwork) opts.onApplyArtwork('poster', currentUrl);
+    });
+    modalRoot.querySelector('#art-set-backdrop')?.addEventListener('click', () => {
+      if (currentUrl && opts?.onApplyArtwork) opts.onApplyArtwork('backdrop', currentUrl);
     });
     modalRoot.querySelectorAll('[data-art-tab]').forEach(btn => {
       btn.addEventListener('click', () => {

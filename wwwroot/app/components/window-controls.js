@@ -48,4 +48,25 @@ export function initWindowControls() {
     }
     else if (act === 'close') callHost('window.close');
   });
+
+  const dragZoneSelector = '.pc-sb-brand, .discover-topbar, .detail-topbar, .page-header, .aud-topbar, .search-topbar';
+  const noDragSelector = 'button, a, input, select, textarea, label, [role="button"], .search-pill-box, .win-controls, .win-resize-handle, .modal-backdrop, .app-dialog-backdrop, .poster-card, .chip-btn, .circle-icon-btn';
+  const isDragHit = (e) => {
+    const t = e.target;
+    if (!t || !t.closest) return false;
+    if (t.closest(noDragSelector)) return false;
+    return e.clientY <= 56 || Boolean(t.closest(dragZoneSelector));
+  };
+  document.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || e.detail !== 1) return;
+    if (!isDragHit(e)) return;
+    e.preventDefault();
+    callHost('window.startDrag');
+  });
+  document.addEventListener('dblclick', async (e) => {
+    if (e.button !== 0) return;
+    if (!isDragHit(e)) return;
+    const isMax = await callHost('window.maximize');
+    applyMaximized(!!isMax);
+  });
 }

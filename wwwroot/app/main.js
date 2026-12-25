@@ -1,4 +1,6 @@
-import { state, subscribe, loadInitialState } from './core/state.js';
+import { state, subscribe, loadInitialState, popRoute } from './core/state.js';
+import { onHostEvent } from './core/bridge.js';
+import { logDiag } from './core/diagnostics.js';
 import { initWindowControls } from './components/window-controls.js';
 import { renderBottomNav } from './components/bottom-nav.js';
 import { renderDiscover } from './views/discover.js';
@@ -122,7 +124,39 @@ function installDragScroll() {
 async function boot() {
   initWindowControls();
   installDragScroll();
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'Escape') return;
+    if (document.querySelector('.app-dialog-backdrop')) return;
+    if (state.route?.name === 'player') return;
+    const active = document.activeElement;
+    if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
+      active.blur();
+      return;
+    }
+    const modalRoot = document.getElementById('modal-root');
+    if (modalRoot && modalRoot.innerHTML.trim()) {
+      modalRoot.innerHTML = '';
+      return;
+    }
+    if (state.route) {
+      e.preventDefault();
+      popRoute();
+    }
+  });
   await loadInitialState();
+  const loggedDlFailures = new Map();
+  onHostEvent('download.progress', (item) => {
+    if (!item?.id) return;
+    if (item.status === 'failed') {
+      const errMsg = item.error || '下载失败';
+      if (loggedDlFailures.get(item.id) !== errMsg) {
+        loggedDlFailures.set(item.id, errMsg);
+        logDiag('error', 'download', `${item.title || item.id}: ${errMsg}`);
+      }
+    } else if (item.status === 'downloading' || item.status === 'queued') {
+      loggedDlFailures.delete(item.id);
+    }
+  });
   startReminderWatcher();
   subscribe(renderApp);
   renderApp();

@@ -1,20 +1,21 @@
-import { state, BUILD_INFO, THEME_COLORS, normalizeThemeColor, saveSettings, saveSources, switchSpace, getSourceSortPref, setSourceSortPref, togglePinSource, isSourcePinned, isSourceAbnormal, sortSourcesList } from '../core/state.js';
+import { state, BUILD_INFO, THEME_COLORS, normalizeThemeColor, saveSettings, saveSources, switchSpace, syncSettingsFromPrimarySpace, getSourceSortPref, setSourceSortPref, togglePinSource, isSourcePinned, isSourceAbnormal, sortSourcesList } from '../core/state.js';
 import { getAllHomeSources, findSourceById, getJsSourceMeta, updateJsSourceSettings, detectImportType, checkSourceHealth, updateRemoteSource, inspectAndNormalizeJsSource, invokeJsLogin } from '../core/source-runtime.js';
 import { invalidateDiscoverCache } from './discover.js';
 import { parseXtreamUrl } from '../core/m3u.js';
 import { getDiagLogs, clearDiagLogs, exportDiagText, logDiag } from '../core/diagnostics.js';
 import { openSourceSheet, openFolderManagerModal, renderSourceIconHtml } from './source-sheet.js';
-import { callHost, showToast, showPromptDialog } from '../core/bridge.js';
+import { callHost, showToast, showPromptDialog, showConfirmDialog } from '../core/bridge.js';
 import { checkForAppUpdate, startBackgroundDownload, cancelBackgroundDownload, installDownloadedUpdate } from '../core/updater.js';
 import { loadArtworkCache, clearArtworkCache, getArtworkCacheCount } from '../core/tmdb.js';
 import { escapeHtml, escapeAttr } from '../components/poster-card.js';
 import { badgeBox } from '../components/icons.js';
 
-let activeSection = 'appearance'; // appearance | playback | sources | data
+let activeSection = 'appearance'; // appearance | playback | enhance | danmaku | sources | data
 let activeSourceTab = 'import';   // import | js | vod | live | builtin
 let settingsFilter = '';
-let cachedDiskUsageMb = null;
+let cachedUsage = null;
 let diagFilter = 'all';           // all | import | health | play | error
+let pendingScrollTargetId = '';
 let lastImportLogs = [];
 let lastHealthLogs = [];
 let importOnlyFail = false;
@@ -22,13 +23,16 @@ let healthOnlyFail = false;
 
 const SECTION_KEYWORDS = {
   appearance: '外观 窗口 大小 尺寸 主题 颜色 深浅 海报 密度 布局 导航 风格 毛玻璃 密码 第二空间',
-  playback: '播放 引擎 mpv webview2 画面 比例 广告 跳过 片头 片尾 连播 进度 并发 弹幕 字号 密度 屏蔽 透明',
+  playback: '播放 引擎 mpv webview2 画面 比例 广告 跳过 片头 片尾 连播 进度 并发',
+  enhance: '画质 超分 补帧 小黄鸭 lossless scaling rtx hdr deband 去色带 显卡 独显 gpu-next 自动切换',
+  danmaku: '弹幕 字幕 字号 密度 屏蔽 透明 弹弹play',
   sources: '内容源 导入 js vod 直播 体检 更新 停用 追新 播客 电台 分类 收纳',
   data: '更新 升级 软件 版本 tmdb 网关 代理 镜像 epg 缓存 记录 备份 恢复 下载 目录 诊断 日志 关于'
 };
 
-export function setActiveSettingsSection(sec) {
+export function setActiveSettingsSection(sec, sourceTab) {
   activeSection = sec || 'appearance';
+  if (sourceTab) activeSourceTab = sourceTab;
 }
 
 export function renderSettings(root) {
@@ -42,9 +46,11 @@ export function renderSettings(root) {
 
   const navItems = [
     { id: 'appearance', label: '外观与窗口', icon: badgeBox('appearance', 'rgba(85,130,210,0.18)', '#79a8ff') },
-    { id: 'playback', label: '播放与弹幕', icon: badgeBox('play', 'rgba(72,175,115,0.18)', '#67cf90') },
-    { id: 'sources', label: '内容源与导入', icon: badgeBox('layers', 'rgba(130,110,210,0.18)', '#a492ff') },
-    { id: 'data', label: '服务与数据', icon: badgeBox('database', 'rgba(205,145,65,0.18)', '#e5b15d') }
+    { id: 'playback', label: '播放控制', icon: badgeBox('play', 'rgba(72,175,115,0.18)', '#67cf90') },
+    { id: 'enhance', label: '画质与补帧', icon: badgeBox('gauge', 'rgba(167,139,250,0.18)', '#c4b5fd') },
+    { id: 'danmaku', label: '弹幕与字幕', icon: badgeBox('danmaku', 'rgba(56,189,248,0.18)', '#7dd3fc') },
+    { id: 'sources', label: '内容源管理', icon: badgeBox('layers', 'rgba(130,110,210,0.18)', '#a492ff') },
+    { id: 'data', label: '网络与数据', icon: badgeBox('database', 'rgba(205,145,65,0.18)', '#e5b15d') }
   ];
 
   root.innerHTML = `
@@ -52,7 +58,6 @@ export function renderSettings(root) {
       <aside class="settings-nav">
         <div class="settings-nav-title">
           <span>设置</span>
-          <span style="font-size:11.5px;font-weight:600;color:var(--text-muted);">Build ${BUILD_INFO.build}</span>
         </div>
         <div class="settings-nav-search">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -130,7 +135,9 @@ export function renderSettings(root) {
 export async function renderSettingsSub(root, params) {
   const subId = params?.subId || 'appearance';
   if (subId === 'appearance') activeSection = 'appearance';
-  else if (subId === 'player' || subId === 'danmaku') activeSection = 'playback';
+  else if (subId === 'player') activeSection = 'playback';
+  else if (subId === 'enhance') activeSection = 'enhance';
+  else if (subId === 'danmaku') activeSection = 'danmaku';
   else if (['import', 'js', 'vod', 'live', 'builtin'].includes(subId)) {
     activeSection = 'sources';
     activeSourceTab = subId;
@@ -153,27 +160,57 @@ function renderActivePane(root, preserveScroll = true) {
   } else if (activeSection === 'playback') {
     inner.innerHTML = renderPlaybackHtml();
     bindPlaybackEvents(root, inner);
+  } else if (activeSection === 'enhance') {
+    inner.innerHTML = renderEnhanceHtml();
+    bindEnhanceEvents(root, inner);
+  } else if (activeSection === 'danmaku') {
+    inner.innerHTML = renderDanmakuHtml();
+    bindDanmakuEvents(root, inner);
   } else if (activeSection === 'sources') {
     inner.innerHTML = renderSourcesHtml();
     bindSourcesEvents(root, inner);
   } else {
     inner.innerHTML = renderDataHtml();
     bindDataEvents(root, inner);
-    if (cachedDiskUsageMb === null) {
-      callHost('cache.getUsage').then(res => {
-        cachedDiskUsageMb = res?.usedMb ?? 0;
-        const el = inner.querySelector('#img-cache-usage');
-        if (el) el.textContent = `磁盘已用 ${cachedDiskUsageMb} MB`;
-      }).catch(() => {});
-    }
+    callHost('cache.getUsage').then(res => {
+      if (!res) return;
+      cachedUsage = res;
+      const totEl = inner.querySelector('#cache-total-usage');
+      if (totEl) totEl.textContent = `共占用 ${res.totalMb ?? 0} MB`;
+      const apiEl = inner.querySelector('#api-cache-usage');
+      if (apiEl) apiEl.textContent = `内存 ${state.apiCache.size} 条 · 磁盘 ${res.apiDiskKb ?? 0} KB（时效 ${state.settings.apiCacheMinutes} 分钟）`;
+      const imgEl = inner.querySelector('#img-cache-usage');
+      const rawLimit = Number(state.settings.imageCacheMb || 100);
+      const effectiveLimit = [50, 100, 200].reduce((best, v) => Math.abs(v - rawLimit) < Math.abs(best - rawLimit) ? v : best, 100);
+      if (imgEl) imgEl.textContent = `主缓存 ${res.webMainMb ?? 0} MB + 辅助 ${res.webAuxMb ?? 0} MB（上限 ${effectiveLimit} MB，修改后重启生效）`;
+      const artEl = inner.querySelector('#artwork-cache-usage');
+      if (artEl) artEl.textContent = `已缓存 ${getArtworkCacheCount()} 部 · 占用 ${res.artworkKb ?? 0} KB（长期有效）`;
+    }).catch(() => {});
     loadArtworkCache().then(() => {
-      const el = inner.querySelector('#artwork-cache-usage');
-      if (el) el.textContent = `已缓存 ${getArtworkCacheCount()} 部影片高清横屏海报与简介（长期有效）`;
+      const artEl = inner.querySelector('#artwork-cache-usage');
+      if (artEl) artEl.textContent = `已缓存 ${getArtworkCacheCount()} 部 · 占用 ${cachedUsage?.artworkKb ?? 0} KB（长期有效）`;
     }).catch(() => {});
   }
 
   applyPaneSearchFilter(inner);
-  if (preserveScroll) {
+  if (pendingScrollTargetId) {
+    const targetId = pendingScrollTargetId;
+    pendingScrollTargetId = '';
+    requestAnimationFrame(() => {
+      const el = inner.querySelector(`#${targetId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const prevBorder = el.style.borderColor;
+        el.style.transition = 'border-color 240ms ease, box-shadow 240ms ease';
+        el.style.borderColor = 'var(--accent-primary)';
+        el.style.boxShadow = '0 0 0 2px var(--accent-tint)';
+        setTimeout(() => {
+          el.style.borderColor = prevBorder;
+          el.style.boxShadow = '';
+        }, 1400);
+      }
+    });
+  } else if (preserveScroll) {
     if (pane) pane.scrollTop = prevScrollTop;
     root.scrollTop = prevRootScrollTop;
   } else {
@@ -327,6 +364,15 @@ function renderAppearanceHtml() {
           ${state.settings.secondSpacePass ? `<button class="btn-tonal-pill" id="btn-clr-space-pass" style="height:32px;font-size:12px;color:var(--accent-danger);">关闭</button>` : ''}
         </div>
       </div>
+      ${state.space === 'second' ? `
+        <div class="set-row">
+          <div class="set-row-info">
+            <div class="row-title">从第一空间同步软件配置</div>
+            <div class="row-sub">仅同步外观、画质、音效、弹幕、代理与缓存上限（不同步源、排序、收藏、历史与下载目录）</div>
+          </div>
+          <button class="btn-tonal-pill" id="btn-sync-primary-cfg" style="height:32px;font-size:12px;">一键同步配置</button>
+        </div>
+      ` : ''}
     </div>
   `;
 }
@@ -405,16 +451,31 @@ function bindAppearanceEvents(root, inner) {
     showToast('已关闭第二空间密码');
     renderActivePane(root);
   });
+  inner.querySelector('#btn-sync-primary-cfg')?.addEventListener('click', async () => {
+    const ok = await showConfirmDialog({
+      title: '同步第一空间软件配置',
+      message: '将第一空间的外观、画质、音效、弹幕、代理与缓存上限覆盖到当前第二空间（不会影响当前空间的内容源、排序、收藏、历史与密码）。是否继续？',
+      confirmText: '立即同步'
+    });
+    if (!ok) return;
+    const res = await syncSettingsFromPrimarySpace();
+    if (res.ok) {
+      showToast('已同步第一空间软件配置');
+      renderActivePane(root);
+    } else {
+      showToast(res.message || '同步失败');
+    }
+  });
 }
 
 // =========================================================
-// Section 2: 播放与弹幕
+// Section 2: 播放控制
 // =========================================================
 function renderPlaybackHtml() {
   return `
     <div class="set-pane-head">
-      <h1 class="set-pane-title">播放与弹幕</h1>
-      <span class="set-pane-sub">播放内核、跳过片头片尾与弹幕样式</span>
+      <h1 class="set-pane-title">播放控制</h1>
+      <span class="set-pane-sub">播放内核、默认画面比例与跳过片头片尾</span>
     </div>
 
     <div class="set-card">
@@ -468,6 +529,19 @@ function renderPlaybackHtml() {
       </div>
       <div class="set-row">
         <div class="set-row-info">
+          <div class="row-title">自动连播方式</div>
+          <div class="row-sub">智能：≤10分钟短剧播完无感秒切，长剧/动漫智能倒计时（电影自动防误连播）</div>
+        </div>
+        <div class="set-row-ctrl" style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${[
+            ['smart', '智能模式'],
+            ['seamless', '全部无感秒切'],
+            ['countdown', '全部5秒倒计时']
+          ].map(([k, lbl]) => `<button class="chip-btn ${(state.settings.autoNextMode || 'smart') === k ? 'is-active' : ''}" data-autonext-mode="${k}" style="height:30px;font-size:12px;">${lbl}</button>`).join('')}
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
           <div class="row-title">记住播放进度</div>
           <div class="row-sub">自动续播上次观看位置</div>
         </div>
@@ -500,7 +574,137 @@ function renderPlaybackHtml() {
         </div>
       </div>
     </div>
+  `;
+}
 
+// =========================================================
+// Section 3: 画质与补帧
+// =========================================================
+function renderEnhanceHtml() {
+  return `
+    <div class="set-pane-head">
+      <h1 class="set-pane-title">画质与补帧</h1>
+      <span class="set-pane-sub">显卡硬件超分、着色器增强与 Lossless Scaling 联动</span>
+    </div>
+    <div class="set-card">
+      <div class="set-card-head">
+        <div class="set-card-title">画质增强与外挂补帧（MPV 引擎）</div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">显卡与硬件能力</div>
+          <div class="row-sub" id="gpu-detect-summary">${escapeHtml(state.gpuInfo?.summary || '正在检测本机显卡能力...')}</div>
+        </div>
+        <div class="set-row-ctrl">
+          <button class="btn-tonal-pill" id="btn-refresh-gpu">重新检测</button>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">默认画质预设</div>
+          <div class="row-sub">支持动漫超分、影视清晰化与 NVIDIA RTX 硬件超分（非 RTX 显卡自动回退通用模式）</div>
+        </div>
+        <div class="set-row-ctrl">
+          <select id="en-preset" class="set-select">
+            <option value="raw" ${state.settings.enhancePreset === 'raw' ? 'selected' : ''}>原画直出（默认）</option>
+            <option value="anime_balanced" ${state.settings.enhancePreset === 'anime_balanced' ? 'selected' : ''}>动漫 · 均衡（Anime4K 轻量）</option>
+            <option value="anime_ultra" ${state.settings.enhancePreset === 'anime_ultra' ? 'selected' : ''}>动漫 · 极致（线条重构）</option>
+            <option value="cinema_clear" ${state.settings.enhancePreset === 'cinema_clear' ? 'selected' : ''}>影视 · 清晰（CAS 锐化）</option>
+            <option value="rtx_vsr" ${state.settings.enhancePreset === 'rtx_vsr' ? 'selected' : ''}>NVIDIA RTX 超分（RTX 20/30/40/50）</option>
+          </select>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">按内容类型自动切换画质</div>
+          <div class="row-sub">开启后，看动漫自动切动漫超分、看影视自动切清晰/RTX、看直播自动开去色带</div>
+        </div>
+        <div class="set-row-ctrl">
+          <button class="m3-switch ${state.settings.autoEnhanceByCategory ? 'is-on' : ''}" id="sw-auto-enhance"></button>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">MPV 渲染后端</div>
+          <div class="row-sub">推荐自动（优先 gpu-next，老旧显卡自动降级 gpu，绝不黑屏）</div>
+        </div>
+        <div class="set-row-ctrl">
+          <select id="en-vo" class="set-select">
+            <option value="auto" ${(state.settings.mpvVoMode || 'auto') === 'auto' ? 'selected' : ''}>自动推荐（gpu-next）</option>
+            <option value="gpu" ${state.settings.mpvVoMode === 'gpu' ? 'selected' : ''}>兼容模式（gpu）</option>
+          </select>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">双显卡优先使用 NVIDIA 独显</div>
+          <div class="row-sub">笔记本双显卡自动绑定 d3d11-adapter，避免核显拖慢超分</div>
+        </div>
+        <div class="set-row-ctrl">
+          <button class="m3-switch ${state.settings.preferDedicatedGpu !== false ? 'is-on' : ''}" id="sw-dgpu"></button>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">默认开启去色带（Deband）</div>
+          <div class="row-sub">减少低码率流媒体暗场马赛克与渐变断层</div>
+        </div>
+        <div class="set-row-ctrl">
+          <button class="m3-switch ${state.settings.enhanceDeband ? 'is-on' : ''}" id="sw-deband"></button>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">默认开启 MPV 平滑补帧</div>
+          <div class="row-sub">内置免外挂，对齐高刷屏幕减少 24fps 电影抖动</div>
+        </div>
+        <div class="set-row-ctrl">
+          <button class="m3-switch ${state.settings.enhanceInterpolation ? 'is-on' : ''}" id="sw-interp"></button>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">RTX 视频 HDR</div>
+          <div class="row-sub">将 SDR 影视实时转为 HDR（仅 RTX 显卡 + HDR 屏幕有效）</div>
+        </div>
+        <div class="set-row-ctrl">
+          <button class="m3-switch ${state.settings.enhanceRtxHdr ? 'is-on' : ''}" id="sw-rtxhdr"></button>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">Lossless Scaling（小黄鸭）路径</div>
+          <div class="row-sub" id="ls-detect-sub">${state.lsStatus?.found ? `已就绪：${escapeHtml(state.lsStatus.path)}` : '未指定时将自动扫描 Steam / D:\\Games 等常见安装目录'}</div>
+        </div>
+        <div class="set-row-ctrl" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <input id="ls-path" class="set-input" style="width:260px;" value="${escapeAttr(state.settings.lsPath || state.lsStatus?.path || '')}" placeholder="自动检测或选择 LosslessScaling.exe" />
+          <button class="btn-tonal-pill" id="btn-ls-detect">自动检测</button>
+          <button class="btn-tonal-pill" id="btn-ls-pick">浏览选择</button>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">小黄鸭联动触发热键</div>
+          <div class="row-sub">需与 Lossless Scaling 设置中的缩放热键一致（默认 Ctrl+Alt+S）</div>
+        </div>
+        <div class="set-row-ctrl" style="display:flex;gap:8px;align-items:center;">
+          <input id="ls-hotkey" class="set-input" style="width:150px;" value="${escapeAttr(state.settings.lsHotkey || 'Ctrl+Alt+S')}" placeholder="Ctrl+Alt+S" />
+          <button class="btn-primary-pill" id="save-enhance-btn">保存画质配置</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// =========================================================
+// Section 4: 弹幕与字幕
+// =========================================================
+function renderDanmakuHtml() {
+  return `
+    <div class="set-pane-head">
+      <h1 class="set-pane-title">弹幕与字幕</h1>
+      <span class="set-pane-sub">弹弹play 接口、弹幕显示样式与外挂字幕偏好</span>
+    </div>
     <div class="set-card">
       <div class="set-card-head">弹幕设置</div>
       <div class="set-row">
@@ -575,6 +779,12 @@ function bindPlaybackEvents(root, inner) {
     await saveSettings({ autoNext: !state.settings.autoNext });
     renderActivePane(root);
   });
+  inner.querySelectorAll('[data-autonext-mode]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      await saveSettings({ autoNextMode: btn.dataset.autonextMode });
+      renderActivePane(root);
+    });
+  });
   inner.querySelector('#sw-remprog')?.addEventListener('click', async () => {
     await saveSettings({ rememberProgress: !state.settings.rememberProgress });
     renderActivePane(root);
@@ -590,7 +800,9 @@ function bindPlaybackEvents(root, inner) {
     });
     showToast('已保存播放设置');
   });
+}
 
+function bindDanmakuEvents(root, inner) {
   inner.querySelector('#sw-danmaku')?.addEventListener('click', async () => {
     await saveSettings({ danmakuEnabled: !state.settings.danmakuEnabled });
     renderActivePane(root);
@@ -618,6 +830,89 @@ function bindPlaybackEvents(root, inner) {
       danmakuOpacity: Number(inner.querySelector('#dm-opacity').value)
     });
     showToast('已保存弹幕配置');
+  });
+}
+
+function bindEnhanceEvents(root, inner) {
+  inner.querySelector('#sw-auto-enhance')?.addEventListener('click', async () => {
+    await saveSettings({ autoEnhanceByCategory: !state.settings.autoEnhanceByCategory });
+    renderActivePane(root);
+  });
+
+  const refreshHardwareInfo = async () => {
+    try {
+      const [gpu, ls] = await Promise.all([
+        callHost('mpv.getGpuInfo'),
+        callHost('ls.detect', { path: state.settings.lsPath || '' })
+      ]);
+      if (gpu) {
+        state.gpuInfo = gpu;
+        const el = inner.querySelector('#gpu-detect-summary');
+        if (el) el.textContent = gpu.summary || '通用显卡渲染已就绪';
+      }
+      if (ls) {
+        state.lsStatus = ls;
+        const subEl = inner.querySelector('#ls-detect-sub');
+        const inpEl = inner.querySelector('#ls-path');
+        if (subEl) subEl.textContent = ls.found ? `已就绪：${ls.path}` : '未检测到 LosslessScaling.exe，可手动浏览选择';
+        if (inpEl && !inpEl.value && ls.path) inpEl.value = ls.path;
+      }
+    } catch { }
+  };
+  if (!state.gpuInfo || !state.lsStatus?.path) refreshHardwareInfo();
+
+  inner.querySelector('#btn-refresh-gpu')?.addEventListener('click', async () => {
+    await refreshHardwareInfo();
+    showToast('已刷新硬件与小黄鸭状态');
+  });
+  inner.querySelector('#sw-dgpu')?.addEventListener('click', async () => {
+    await saveSettings({ preferDedicatedGpu: state.settings.preferDedicatedGpu === false });
+    renderActivePane(root);
+  });
+  inner.querySelector('#sw-deband')?.addEventListener('click', async () => {
+    await saveSettings({ enhanceDeband: !state.settings.enhanceDeband });
+    renderActivePane(root);
+  });
+  inner.querySelector('#sw-interp')?.addEventListener('click', async () => {
+    await saveSettings({ enhanceInterpolation: !state.settings.enhanceInterpolation });
+    renderActivePane(root);
+  });
+  inner.querySelector('#sw-rtxhdr')?.addEventListener('click', async () => {
+    await saveSettings({ enhanceRtxHdr: !state.settings.enhanceRtxHdr });
+    renderActivePane(root);
+  });
+  inner.querySelector('#btn-ls-detect')?.addEventListener('click', async () => {
+    const ls = await callHost('ls.detect', { path: inner.querySelector('#ls-path')?.value?.trim() || '' });
+    if (ls?.found) {
+      state.lsStatus = ls;
+      const inp = inner.querySelector('#ls-path');
+      if (inp) inp.value = ls.path;
+      await saveSettings({ lsPath: ls.path });
+      showToast('已自动识别 Lossless Scaling');
+      renderActivePane(root);
+    } else {
+      showToast('未自动找到 LosslessScaling.exe，请手动选择');
+    }
+  });
+  inner.querySelector('#btn-ls-pick')?.addEventListener('click', async () => {
+    const picked = await callHost('ls.pickPath');
+    if (picked) {
+      const inp = inner.querySelector('#ls-path');
+      if (inp) inp.value = picked;
+      state.lsStatus = { found: true, path: picked, active: false };
+      await saveSettings({ lsPath: picked });
+      showToast('已关联 Lossless Scaling');
+      renderActivePane(root);
+    }
+  });
+  inner.querySelector('#save-enhance-btn')?.addEventListener('click', async () => {
+    await saveSettings({
+      enhancePreset: inner.querySelector('#en-preset')?.value || 'raw',
+      mpvVoMode: inner.querySelector('#en-vo')?.value || 'auto',
+      lsPath: inner.querySelector('#ls-path')?.value?.trim() || '',
+      lsHotkey: inner.querySelector('#ls-hotkey')?.value?.trim() || 'Ctrl+Alt+S'
+    });
+    showToast('已保存画质与小黄鸭配置');
   });
 }
 
@@ -917,6 +1212,7 @@ function bindSourcesEvents(root, inner) {
   inner.querySelector('#imp-log-goto-diag')?.addEventListener('click', () => {
     diagFilter = 'import';
     activeSection = 'data';
+    pendingScrollTargetId = 'diag-log-card';
     root.querySelectorAll('[data-set-nav]').forEach(x => x.classList.toggle('is-active', x.dataset.setNav === 'data'));
     renderActivePane(root, false);
   });
@@ -925,6 +1221,7 @@ function bindSourcesEvents(root, inner) {
   inner.querySelector('#hlth-log-goto-diag')?.addEventListener('click', () => {
     diagFilter = 'health';
     activeSection = 'data';
+    pendingScrollTargetId = 'diag-log-card';
     root.querySelectorAll('[data-set-nav]').forEach(x => x.classList.toggle('is-active', x.dataset.setNav === 'data'));
     renderActivePane(root, false);
   });
@@ -992,7 +1289,7 @@ function bindSourcesEvents(root, inner) {
   });
 
   inner.querySelector('#imp-file-btn')?.addEventListener('click', async () => {
-    const files = await callHost('dialog.openFile', { filter: '脚本 / M3U / TXT|*.js;*.enc;*.m3u;*.m3u8;*.txt|All Files|*.*', multi: true });
+    const files = await callHost('dialog.openFile', { filter: '莓好源 / 脚本 / 直播|*.mht;*.js;*.m3u;*.m3u8;*.txt|All Files|*.*', multi: true });
     if (!files || files.length === 0) return;
     const report = { added: [], updated: [], failed: [] };
     for (let i = 0; i < files.length; i++) {
@@ -1000,8 +1297,7 @@ function bindSourcesEvents(root, inner) {
       showImportProgressModal(i + 1, files.length, f.name);
       try {
         const type = detectImportType(f.content, f.name);
-        const extRe = new RegExp('\\.(?:' + ['we', 'box'].join('') + '\\.)?(?:enc|js|m3u8?|txt)$', 'i');
-        const cleanName = f.name.replace(extRe, '');
+        const cleanName = f.name.replace(/\.(?:mht|js|m3u8?|txt)$/i, '');
         if (type === 'js') {
           const info = await inspectAndNormalizeJsSource(f.content, cleanName);
           const r = upsertJsSource({ ...info, importedAt: Date.now() });
@@ -1049,10 +1345,9 @@ function bindSourcesEvents(root, inner) {
     const seen = new Set();
     for (const s of state.sources.js) {
       let item = { ...s };
-      if (item.code && (!item.scriptId || item.name.endsWith('.enc') || !item.icon)) {
+      if (item.code && (!item.scriptId || item.name.endsWith('.mht') || !item.icon)) {
         try {
-          const extRe = new RegExp('\\.(?:' + ['we', 'box'].join('') + '\\.)?(?:enc|js)$', 'i');
-          const info = await inspectAndNormalizeJsSource(item.code, item.name.replace(extRe, ''), item.url);
+          const info = await inspectAndNormalizeJsSource(item.code, item.name.replace(/\.(?:mht|js)$/i, ''), item.url);
           item = { ...item, ...info, customName: item.customName || info.name };
         } catch { }
       }
@@ -1224,7 +1519,7 @@ function bindSourcesEvents(root, inner) {
   }));
   inner.querySelectorAll('[data-clrcache-src]').forEach(b => b.addEventListener('click', () => {
     const id = b.dataset.clrcacheSrc;
-    const prefix = `wb_ss_${id}_`;
+    const prefix = `mht_ss_${id}_`;
     let n = 0;
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const k = localStorage.key(i);
@@ -1364,21 +1659,32 @@ function renderDataHtml() {
     </div>
 
     <div class="set-card">
-      <div class="set-card-head">记录与缓存</div>
+      <div class="set-card-head" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+        <span>记录与缓存</span>
+        <span style="display:inline-flex;align-items:center;gap:10px;">
+          <span id="cache-total-usage" style="font-size:12px;font-weight:500;color:var(--text-secondary);">共占用 ${cachedUsage?.totalMb ?? 0} MB</span>
+          <button class="btn-tonal-pill" id="clr-all-cache" style="height:28px;padding:0 12px;font-size:12px;">清理全部缓存</button>
+        </span>
+      </div>
       <div class="set-row">
         <div class="set-row-info"><div class="row-title">浏览与观看记录</div><div class="row-sub">关闭后不再记录新的观看历史</div></div>
         <button class="m3-switch ${state.settings.historyEnabled ? 'is-on' : ''}" id="sw-history-en"></button>
       </div>
       <div class="set-row">
-        <div class="set-row-info"><div class="row-title">接口缓存</div><div class="row-sub">当前时效：${state.settings.apiCacheMinutes} 分钟</div></div>
+        <div class="set-row-info"><div class="row-title">接口缓存</div><div class="row-sub" id="api-cache-usage">内存 ${state.apiCache.size} 条 · 磁盘 ${cachedUsage?.apiDiskKb ?? 0} KB（时效 ${state.settings.apiCacheMinutes} 分钟）</div></div>
         <button class="btn-tonal-pill" id="clr-api-cache" style="height:32px;padding:0 14px;font-size:12px;">清理接口缓存</button>
       </div>
       <div class="set-row">
-        <div class="set-row-info"><div class="row-title">图片与网页磁盘缓存</div><div class="row-sub" id="img-cache-usage">磁盘已用 ${cachedDiskUsageMb ?? 0} MB</div></div>
-        <button class="btn-tonal-pill" id="clr-img-cache" style="height:32px;padding:0 14px;font-size:12px;">清理磁盘缓存</button>
+        <div class="set-row-info"><div class="row-title">图片与网页磁盘缓存</div><div class="row-sub" id="img-cache-usage">主缓存 ${cachedUsage?.webMainMb ?? 0} MB + 辅助 ${cachedUsage?.webAuxMb ?? 0} MB（上限 ${[50, 100, 200].reduce((best, v) => Math.abs(v - Number(state.settings.imageCacheMb || 100)) < Math.abs(best - Number(state.settings.imageCacheMb || 100)) ? v : best, 100)} MB，修改后重启生效）</div></div>
+        <div class="set-row-ctrl">
+          <select id="img-cache-limit" class="set-select" style="width:98px;">
+            ${(() => { const raw = Number(state.settings.imageCacheMb || 100); const eff = [50, 100, 200].reduce((best, v) => Math.abs(v - raw) < Math.abs(best - raw) ? v : best, 100); return [50, 100, 200].map(mb => `<option value="${mb}" ${eff === mb ? 'selected' : ''}>上限 ${mb} MB</option>`).join(''); })()}
+          </select>
+          <button class="btn-tonal-pill" id="clr-img-cache" style="height:32px;padding:0 14px;font-size:12px;">清理磁盘缓存</button>
+        </div>
       </div>
       <div class="set-row">
-        <div class="set-row-info"><div class="row-title">海报与元数据缓存</div><div class="row-sub" id="artwork-cache-usage">已缓存 ${getArtworkCacheCount()} 部影片高清横屏海报与简介（长期有效）</div></div>
+        <div class="set-row-info"><div class="row-title">海报与元数据缓存</div><div class="row-sub" id="artwork-cache-usage">已缓存 ${getArtworkCacheCount()} 部 · 占用 ${cachedUsage?.artworkKb ?? 0} KB（长期有效）</div></div>
         <button class="btn-tonal-pill" id="clr-artwork-cache" style="height:32px;padding:0 14px;font-size:12px;">清理海报缓存</button>
       </div>
     </div>
@@ -1402,13 +1708,15 @@ function renderDataHtml() {
       </div>
     </div>
 
-    <div class="set-card">
+    <div class="set-card" id="diag-log-card">
       <div class="set-card-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <span>诊断日志 (${logs.length} 条)</span>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
           ${[['all', '全部'], ['import', '导入'], ['health', '体检'], ['play', '播放'], ['error', '仅失败']].map(([k, l]) =>
             `<button class="sort-pill-btn ${diagFilter === k ? 'is-active' : ''}" data-diag-flt="${k}">${l}</button>`
           ).join('')}
+          <button class="btn-tonal-pill" id="diag-expand" style="height:26px;padding:0 10px;font-size:11.5px;">全屏查看</button>
+          <button class="btn-tonal-pill" id="diag-export" style="height:26px;padding:0 10px;font-size:11.5px;">导出日志</button>
           <button class="btn-tonal-pill" id="diag-copy" style="height:26px;padding:0 10px;font-size:11.5px;">复制诊断</button>
           <button class="btn-tonal-pill" id="diag-clear" style="height:26px;padding:0 10px;font-size:11.5px;">清空日志</button>
         </div>
@@ -1453,16 +1761,33 @@ function bindDataEvents(root, inner) {
     showToast(state.settings.historyEnabled ? '已开启浏览记录' : '已关闭浏览记录');
     renderActivePane(root);
   });
-  inner.querySelector('#clr-api-cache')?.addEventListener('click', () => { state.apiCache.clear(); showToast('接口缓存已清理'); });
+  inner.querySelector('#clr-api-cache')?.addEventListener('click', async () => {
+    state.apiCache.clear();
+    try { cachedUsage = await callHost('cache.clear', { scope: 'api' }); } catch { }
+    showToast('接口缓存已清理');
+    renderActivePane(root);
+  });
   inner.querySelector('#clr-img-cache')?.addEventListener('click', async () => {
-    await callHost('cache.clear');
-    cachedDiskUsageMb = 0;
+    try { cachedUsage = await callHost('cache.clear', { scope: 'disk' }); } catch { }
     showToast('磁盘缓存已清理');
     renderActivePane(root);
   });
   inner.querySelector('#clr-artwork-cache')?.addEventListener('click', async () => {
     await clearArtworkCache();
+    try { cachedUsage = await callHost('cache.getUsage'); } catch { }
     showToast('海报与元数据缓存已清理');
+    renderActivePane(root);
+  });
+  inner.querySelector('#clr-all-cache')?.addEventListener('click', async () => {
+    state.apiCache.clear();
+    await clearArtworkCache();
+    try { cachedUsage = await callHost('cache.clear', { scope: 'all' }); } catch { }
+    showToast('全部缓存已清理');
+    renderActivePane(root);
+  });
+  inner.querySelector('#img-cache-limit')?.addEventListener('change', async (e) => {
+    await saveSettings({ imageCacheMb: Number(e.target.value || 100) });
+    showToast('磁盘缓存上限已更新，重启软件后生效');
     renderActivePane(root);
   });
 
@@ -1507,6 +1832,16 @@ function bindDataEvents(root, inner) {
     diagFilter = b.dataset.diagFlt;
     renderActivePane(root);
   }));
+  inner.querySelector('#diag-expand')?.addEventListener('click', () => openFullDiagModal());
+  inner.querySelector('#diag-export')?.addEventListener('click', async () => {
+    const d = new Date();
+    const ds = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
+    const ok = await callHost('dialog.saveFile', {
+      fileName: `meihao-diag-${ds}.log`,
+      content: exportDiagText() || '暂无日志'
+    });
+    if (ok) showToast('诊断日志已导出');
+  });
   inner.querySelector('#diag-copy')?.addEventListener('click', async () => {
     await navigator.clipboard.writeText(exportDiagText() || '暂无日志');
     showToast('诊断已复制');
@@ -1516,6 +1851,84 @@ function bindDataEvents(root, inner) {
     showToast('日志已清空');
     renderActivePane(root);
   });
+}
+
+function openFullDiagModal() {
+  const modalRoot = document.getElementById('modal-root');
+  if (!modalRoot) return;
+  let flt = diagFilter || 'all';
+  let kw = '';
+
+  const render = () => {
+    const allLogs = getDiagLogs();
+    const q = kw.trim().toLowerCase();
+    const shown = allLogs.filter(l => {
+      if (flt === 'error' && l.level !== 'error' && l.level !== 'warn') return false;
+      if (flt !== 'all' && flt !== 'error' && l.tag !== flt) return false;
+      if (q && !(`${l.ts} ${l.level} ${l.tag} ${l.message}`.toLowerCase().includes(q))) return false;
+      return true;
+    });
+
+    modalRoot.innerHTML = `
+      <div class="modal-backdrop" id="diag-full-backdrop" style="padding:20px;">
+        <div class="sheet-card" style="width:94vw;max-width:none;height:88vh;max-height:88vh;display:flex;flex-direction:column;border-radius:16px;">
+          <div class="sheet-head" style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <span class="sheet-title" style="text-align:left;">诊断日志 (${shown.length} / ${allLogs.length} 条)</span>
+              ${[['all', '全部'], ['import', '导入'], ['health', '体检'], ['play', '播放'], ['error', '仅失败']].map(([k, l]) =>
+                `<button class="sort-pill-btn ${flt === k ? 'is-active' : ''}" data-full-diag-flt="${k}">${l}</button>`
+              ).join('')}
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <input id="full-diag-search" class="set-input" style="width:200px;height:30px;font-size:12px;" placeholder="搜索日志内容..." value="${escapeAttr(kw)}" />
+              <button class="btn-tonal-pill" id="full-diag-copy" style="height:30px;padding:0 12px;font-size:12px;">复制全部</button>
+              <button class="btn-tonal-pill" id="full-diag-export" style="height:30px;padding:0 12px;font-size:12px;">导出日志</button>
+              <button class="sheet-done-btn" id="full-diag-close">关闭</button>
+            </div>
+          </div>
+          <div style="flex:1;overflow-y:auto;padding:12px 18px;font-family:Consolas,monospace;font-size:12.5px;line-height:1.6;">
+            ${shown.length === 0
+              ? '<div style="color:var(--text-secondary);padding:24px;text-align:center;">暂无匹配的诊断记录</div>'
+              : shown.map(l => {
+                  const lvlColor = l.level === 'error' ? 'var(--accent-danger)' : (l.level === 'warn' ? '#e5b15d' : 'var(--accent-primary)');
+                  return `<div style="padding:6px 0;border-bottom:1px solid var(--border-subtle);color:var(--text-primary);word-break:break-all;"><span style="color:var(--text-muted);">[${escapeHtml(l.ts)}]</span> <span style="color:${lvlColor};font-weight:700;">[${escapeHtml(l.level)}]</span> <span style="color:var(--text-secondary);">[${escapeHtml(l.tag)}]</span> ${escapeHtml(l.message)}</div>`;
+                }).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+
+    modalRoot.querySelector('#full-diag-close')?.addEventListener('click', () => { modalRoot.innerHTML = ''; });
+    modalRoot.querySelector('#diag-full-backdrop')?.addEventListener('click', (e) => {
+      if (e.target.id === 'diag-full-backdrop') modalRoot.innerHTML = '';
+    });
+    modalRoot.querySelectorAll('[data-full-diag-flt]').forEach(b => b.addEventListener('click', () => {
+      flt = b.dataset.fullDiagFlt;
+      render();
+    }));
+    const inp = modalRoot.querySelector('#full-diag-search');
+    inp?.addEventListener('input', (e) => {
+      kw = e.target.value || '';
+      render();
+      const nextInp = modalRoot.querySelector('#full-diag-search');
+      if (nextInp) { nextInp.focus(); nextInp.setSelectionRange(kw.length, kw.length); }
+    });
+    modalRoot.querySelector('#full-diag-copy')?.addEventListener('click', async () => {
+      await navigator.clipboard.writeText(exportDiagText() || '暂无日志');
+      showToast('已复制全部诊断日志');
+    });
+    modalRoot.querySelector('#full-diag-export')?.addEventListener('click', async () => {
+      const d = new Date();
+      const ds = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
+      const ok = await callHost('dialog.saveFile', {
+        fileName: `meihao-diag-${ds}.log`,
+        content: exportDiagText() || '暂无日志'
+      });
+      if (ok) showToast('诊断日志已导出');
+    });
+  };
+
+  render();
 }
 
 // =========================================================
@@ -1609,7 +2022,7 @@ async function openSourceConfigModal(sourceId) {
   try {
     const meta = await getJsSourceMeta(src);
     const fields = meta?.globalParams || [];
-    const current = { ...(src.settings || JSON.parse(localStorage.getItem('wb_builtin_cfg_' + src.id) || '{}')) };
+    const current = { ...(src.settings || JSON.parse(localStorage.getItem('mht_builtin_cfg_' + src.id) || '{}')) };
 
     const renderForm = () => {
       const visibleFields = fields.filter(f => {

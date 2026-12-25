@@ -221,7 +221,7 @@ export function groupProgrammesByDate(items = []) {
   return [...groups.values()];
 }
 
-const REMINDER_KEY = 'wb_epg_reminders';
+const REMINDER_KEY = 'mht_epg_reminders';
 export function getReminders() {
   try { return JSON.parse(localStorage.getItem(REMINDER_KEY) || '[]'); } catch { return []; }
 }

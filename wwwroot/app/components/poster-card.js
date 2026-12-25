@@ -26,24 +26,61 @@ export function renderPosterCard(item, idx = 0) {
         </div>
       `;
 
-  const posterHtml = item.poster
-    ? `
-      <img
-        src="${escapeAttr(item.poster)}"
-        data-orig-src="${escapeAttr(item.poster)}"
-        ${fallbacksJson ? `data-fallbacks="${escapeAttr(fallbacksJson)}"` : ''}
-        ${item.isChannelLogo ? 'style="object-fit:contain;padding:18px;background:radial-gradient(circle at 50% 40%, rgba(255,255,255,0.08), rgba(17,20,29,0.96));"' : ''}
-        referrerpolicy="no-referrer"
-        alt=""
-        loading="lazy"
-        onerror="window.__mhtImgError && window.__mhtImgError(this)"
-      />
-      ${fallbackBoxHtml}
-    `
-    : fallbackBoxHtml;
+  const isYspTvPlaceholder = isLive && (
+    /yangshipin\.cn/i.test(item.poster || '') ||
+    (String(item.sourceId || '').includes('yangshipin') || ['CCTV', '卫视'].includes(item.subtitle))
+  );
+
+  let posterHtml = '';
+  if (isYspTvPlaceholder) {
+    const rawTitle = String(item.title || '').trim();
+    const cctvMatch = rawTitle.match(/^(CCTV[-+]?\d+\+?)\s*(.*)$/i);
+    if (cctvMatch) {
+      posterHtml = `
+        <div class="img-fallback-box" style="display:flex;background:radial-gradient(circle at 25% 20%, rgba(220,38,38,0.34), rgba(16,18,26,0.98) 72%);flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:12px;text-align:center;">
+          <span style="position:absolute;top:10px;right:10px;padding:2px 7px;border-radius:999px;background:rgba(220,38,38,0.88);color:#fff;font-size:9.5px;font-weight:700;letter-spacing:0.06em;">LIVE</span>
+          <span style="font-size:21px;font-weight:900;color:#fff;letter-spacing:0.04em;line-height:1.1;">${escapeHtml(cctvMatch[1].toUpperCase())}</span>
+          ${cctvMatch[2] ? `<span style="font-size:12px;font-weight:600;color:rgba(255,255,255,0.78);">${escapeHtml(cctvMatch[2])}</span>` : ''}
+        </div>
+      `;
+    } else {
+      let hash = 0;
+      for (let i = 0; i < rawTitle.length; i++) hash = ((hash << 5) - hash + rawTitle.charCodeAt(i)) | 0;
+      const tints = [
+        'rgba(59,130,246,0.32)',
+        'rgba(139,92,246,0.32)',
+        'rgba(16,185,129,0.30)',
+        'rgba(245,158,11,0.28)',
+        'rgba(236,72,153,0.30)'
+      ];
+      const bgTint = tints[Math.abs(hash) % tints.length];
+      posterHtml = `
+        <div class="img-fallback-box" style="display:flex;background:radial-gradient(circle at 28% 22%, ${bgTint}, rgba(16,18,26,0.98) 74%);flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:14px;text-align:center;">
+          <span style="position:absolute;top:10px;right:10px;padding:2px 7px;border-radius:999px;background:rgba(255,255,255,0.14);color:#fff;font-size:9.5px;font-weight:700;letter-spacing:0.06em;">LIVE</span>
+          <span style="font-size:17px;font-weight:800;color:#f8fafc;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(rawTitle)}</span>
+        </div>
+      `;
+    }
+  } else {
+    posterHtml = item.poster
+      ? `
+        <img
+          src="${escapeAttr(item.poster)}"
+          data-orig-src="${escapeAttr(item.poster)}"
+          ${fallbacksJson ? `data-fallbacks="${escapeAttr(fallbacksJson)}"` : ''}
+          ${item.isChannelLogo || isLive ? 'style="object-fit:contain;padding:14px 16px;background:radial-gradient(circle at 50% 42%, rgba(255,255,255,0.10), rgba(17,20,29,0.96));"' : ''}
+          referrerpolicy="no-referrer"
+          alt=""
+          loading="lazy"
+          onerror="window.__mhtImgError && window.__mhtImgError(this)"
+        />
+        ${fallbackBoxHtml}
+      `
+      : fallbackBoxHtml;
+  }
 
   return `
-    <div class="poster-card ${isSquare ? 'is-square' : ''}" data-card-idx="${idx}" data-id="${escapeAttr(item.id)}" data-source="${escapeAttr(item.sourceId)}">
+    <div class="poster-card ${isSquare ? 'is-square' : ''} ${isLive ? 'is-live-wide' : ''}" data-card-idx="${idx}" data-id="${escapeAttr(item.id)}" data-source="${escapeAttr(item.sourceId)}">
       <div class="poster-thumb ${isBlurred ? 'is-blurred' : ''}">
         ${posterHtml}
         ${ratingHtml}
