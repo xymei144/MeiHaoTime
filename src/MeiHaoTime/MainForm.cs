@@ -630,6 +630,8 @@ public sealed class MainForm : Form
         settings.AreDefaultContextMenusEnabled = true;
         settings.IsZoomControlEnabled = false;
         settings.IsNonClientRegionSupportEnabled = true;
+        settings.IsGeneralAutofillEnabled = false;
+        settings.IsPasswordAutosaveEnabled = false;
 #if !DEBUG
         settings.AreDevToolsEnabled = false;
 #endif

@@ -74,5 +74,8 @@ export function formatSourceError(err) {
   if (/SSL|TLS|certificate/i.test(raw)) return 'HTTPS 证书验证或 TLS 握手失败';
   if (/timeout|timed out/i.test(raw)) return '请求超时，请检查网络与内容源';
   if (/cf-chl-|Just a moment|SafeLineChallenge/i.test(raw)) return '网站返回访问验证页面，当前会话尚未通过验证';
+  if (/is not defined|Invalid or unexpected token|Unexpected token|加密模块校验或解密失败|不是有效的 MHT3 加密模块|版本过旧或格式不兼容/i.test(raw)) {
+    return '当前内容源版本过旧或格式不兼容，请导入新版 .mht 源后重试';
+  }
   return raw;
 }

@@ -172,10 +172,11 @@ export function renderSearch(root, params = {}) {
           </div>
         </div>
 
-        <form id="search-form" style="display:flex;gap:10px;margin-bottom:12px;">
-          <div class="search-pill-box" style="flex:1;height:46px;">
+        <form id="search-form" autocomplete="off" style="display:flex;gap:10px;margin-bottom:12px;">
+          <div class="search-pill-box" style="flex:1;height:46px;gap:8px;">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input id="search-input" type="text" placeholder="电影、剧集、频道名称" value="${escapeHtml(lastQuery)}" />
+            <input id="search-input" type="text" autocomplete="off" placeholder="电影、剧集、频道名称" value="${escapeHtml(lastQuery)}" />
+            <button type="button" id="search-clear-btn" title="清空搜索" aria-label="清空搜索" style="display:${lastQuery ? 'inline-grid' : 'none'};place-items:center;width:22px;height:22px;border-radius:50%;border:none;background:rgba(255,255,255,0.12);color:var(--text-secondary);font-size:12px;cursor:pointer;flex:0 0 auto;">✕</button>
           </div>
           <div id="search-action-wrap"></div>
         </form>
@@ -187,7 +188,7 @@ export function renderSearch(root, params = {}) {
             <div class="src-picker-wrap" id="src-picker-wrap">
               <button type="button" class="chip-btn ${selectedSourceId ? 'is-active' : ''}" id="btn-src-picker" style="height:30px;font-size:12px;">${selectedSourceId ? `来源：${escapeHtml(getSourceLabel(selectedSourceId))} ▾` : '指定来源 ▾'}</button>
               <div class="src-picker-popover" id="src-picker-popover" style="display:none;">
-                <input type="text" id="src-picker-search" class="src-picker-search" placeholder="搜索内容源名称..." />
+                <input type="text" id="src-picker-search" class="src-picker-search" autocomplete="off" placeholder="搜索内容源名称..." />
                 <div class="src-picker-list" id="src-picker-list"></div>
               </div>
             </div>
@@ -271,10 +272,39 @@ export function renderSearch(root, params = {}) {
     };
     document.addEventListener('mousedown', onDocDown);
 
+    const resetSearchState = () => {
+      aborted = true;
+      searching = false;
+      lastQuery = '';
+      lastResults = [];
+      statusText = '';
+      const clrBtn = root.querySelector('#search-clear-btn');
+      if (clrBtn) clrBtn.style.display = 'none';
+      const stEl = root.querySelector('#search-status-text');
+      if (stEl) stEl.textContent = '';
+      renderResultsArea();
+    };
+
+    const searchInputEl = root.querySelector('#search-input');
+    searchInputEl?.addEventListener('input', (e) => {
+      const val = e.target.value || '';
+      const clrBtn = root.querySelector('#search-clear-btn');
+      if (clrBtn) clrBtn.style.display = val.length > 0 ? 'inline-grid' : 'none';
+      if (val.trim() === '') resetSearchState();
+    });
+    root.querySelector('#search-clear-btn')?.addEventListener('click', () => {
+      if (searchInputEl) {
+        searchInputEl.value = '';
+        searchInputEl.focus();
+      }
+      resetSearchState();
+    });
+
     root.querySelector('#search-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const q = root.querySelector('#search-input')?.value.trim() || '';
+      const q = searchInputEl?.value.trim() || '';
       if (q) runSearch(q);
+      else resetSearchState();
     });
 
     renderResultsArea();

@@ -398,6 +398,7 @@ public sealed class LocalMediaProxy : IDisposable
         }
 
         var headersJson = query["headers"];
+        var decodeB64 = query["decode"];
         var isIconCache = string.Equals(query["cache"], "icon", StringComparison.OrdinalIgnoreCase);
         string? iconBinPath = null;
         string? iconMetaPath = null;
@@ -515,6 +516,18 @@ public sealed class LocalMediaProxy : IDisposable
                 res.ContentType = "application/vnd.apple.mpegurl; charset=utf-8";
                 res.ContentLength64 = buf.Length;
                 await res.OutputStream.WriteAsync(buf).ConfigureAwait(false);
+                res.Close();
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(decodeB64) && upstream.IsSuccessStatusCode)
+            {
+                var rawBytes = await upstream.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                var outBytes = TryDecodeEncryptedImage(rawBytes, decodeB64);
+                res.ContentType = DetectImageMime(outBytes) ?? (string.IsNullOrWhiteSpace(res.ContentType) ? "image/jpeg" : res.ContentType);
+                res.Headers["Cache-Control"] = "public, max-age=86400";
+                res.ContentLength64 = outBytes.Length;
+                await res.OutputStream.WriteAsync(outBytes).ConfigureAwait(false);
                 res.Close();
                 return;
             }
@@ -685,6 +698,60 @@ public sealed class LocalMediaProxy : IDisposable
         await using var fullFs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         await fullFs.CopyToAsync(res.OutputStream).ConfigureAwait(false);
         res.Close();
+    }
+
+    private static string? DetectImageMime(byte[] data)
+    {
+        if (data.Length >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) return "image/jpeg";
+        if (data.Length >= 4 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47) return "image/png";
+        if (data.Length >= 4 && data[0] == 0x47 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x38) return "image/gif";
+        if (data.Length >= 12 && data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x46
+            && data[8] == 0x57 && data[9] == 0x45 && data[10] == 0x42 && data[11] == 0x50) return "image/webp";
+        return null;
+    }
+
+    private static byte[] TryDecodeEncryptedImage(byte[] rawBytes, string decodeB64)
+    {
+        if (rawBytes.Length < 16 || DetectImageMime(rawBytes) != null) return rawBytes;
+        try
+        {
+            var json = Encoding.UTF8.GetString(Convert.FromBase64String(decodeB64));
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var alg = root.TryGetProperty("algorithm", out var aEl) ? aEl.GetString() : "";
+            if (!string.Equals(alg, "aes-cbc", StringComparison.OrdinalIgnoreCase)) return rawBytes;
+            var keyHex = root.TryGetProperty("key", out var kEl) ? (kEl.GetString() ?? "") : "";
+            var ivHex = root.TryGetProperty("iv", out var iEl) ? (iEl.GetString() ?? "") : "";
+            var pad = root.TryGetProperty("padding", out var pEl) ? (pEl.GetString() ?? "pkcs7") : "pkcs7";
+            var key = Convert.FromHexString(keyHex);
+            var iv = Convert.FromHexString(ivHex);
+
+            using var aes = Aes.Create();
+            aes.Key = key;
+            aes.IV = iv;
+            aes.Mode = CipherMode.CBC;
+
+            if (string.Equals(pad, "none", StringComparison.OrdinalIgnoreCase))
+            {
+                aes.Padding = PaddingMode.None;
+                int aligned = rawBytes.Length - (rawBytes.Length % 16);
+                if (aligned <= 0) return rawBytes;
+                using var dec = aes.CreateDecryptor();
+                var decAligned = dec.TransformFinalBlock(rawBytes, 0, aligned);
+                if (aligned == rawBytes.Length) return decAligned;
+                var combined = new byte[rawBytes.Length];
+                Buffer.BlockCopy(decAligned, 0, combined, 0, decAligned.Length);
+                Buffer.BlockCopy(rawBytes, aligned, combined, aligned, rawBytes.Length - aligned);
+                return combined;
+            }
+            aes.Padding = PaddingMode.PKCS7;
+            using var decPkcs = aes.CreateDecryptor();
+            return decPkcs.TransformFinalBlock(rawBytes, 0, rawBytes.Length);
+        }
+        catch
+        {
+            return rawBytes;
+        }
     }
 
     private static string GetMimeType(string path) => Path.GetExtension(path).ToLowerInvariant() switch

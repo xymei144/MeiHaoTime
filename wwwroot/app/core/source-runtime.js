@@ -10,6 +10,7 @@ export function resolveImageMeta(ref) {
   if (!ref) return { url: '', fallbacks: [] };
   let url = '';
   let headers = null;
+  let decode = null;
   let rawFallbacks = [];
 
   if (typeof ref === 'string') {
@@ -19,6 +20,7 @@ export function resolveImageMeta(ref) {
         const obj = JSON.parse(ref.slice(imgPrefix.length));
         url = obj.url || '';
         headers = obj.headers || null;
+        decode = obj.decode || null;
         if (Array.isArray(obj.fallbacks)) rawFallbacks = obj.fallbacks;
       } catch {
         url = ref;
@@ -29,14 +31,25 @@ export function resolveImageMeta(ref) {
   } else if (typeof ref === 'object') {
     url = ref.url || '';
     headers = ref.headers || null;
+    decode = ref.decode || null;
     if (Array.isArray(ref.fallbacks)) rawFallbacks = ref.fallbacks;
   }
 
   const wrap = (u) => {
     if (!u) return '';
-    if (headers && Object.keys(headers).length > 0 && state.hostPaths.proxyBaseUrl) {
-      const hdrB64 = btoa(unescape(encodeURIComponent(JSON.stringify(headers))));
-      return `${state.hostPaths.proxyBaseUrl}/proxy?url=${encodeURIComponent(u)}&headers=${encodeURIComponent(hdrB64)}`;
+    const hasHeaders = headers && Object.keys(headers).length > 0;
+    const hasDecode = decode && typeof decode === 'object' && decode.algorithm;
+    if ((hasHeaders || hasDecode) && state.hostPaths.proxyBaseUrl) {
+      let out = `${state.hostPaths.proxyBaseUrl}/proxy?url=${encodeURIComponent(u)}`;
+      if (hasHeaders) {
+        const hdrB64 = btoa(unescape(encodeURIComponent(JSON.stringify(headers))));
+        out += `&headers=${encodeURIComponent(hdrB64)}`;
+      }
+      if (hasDecode) {
+        const decB64 = btoa(unescape(encodeURIComponent(JSON.stringify(decode))));
+        out += `&decode=${encodeURIComponent(decB64)}`;
+      }
+      return out;
     }
     return u;
   };
@@ -81,6 +94,11 @@ export async function ensureJsSandbox(source) {
   }
   if (code.trim().startsWith('MHTJS3.')) {
     code = await callHost('crypto.decryptScript', { text: code.trim() });
+  } else {
+    const t = code.trim();
+    if (/[\u0000-\u0008\u000E-\u001F\uFFFD]/.test(t) || /^[A-Z0-9]{4,12}\.[A-Za-z0-9+/_=-]{40,}$/.test(t)) {
+      throw new Error('当前内容源版本过旧或格式不兼容，请导入新版 .mht 源');
+    }
   }
 
   const iframe = document.createElement('iframe');
@@ -721,6 +739,8 @@ export async function inspectAndNormalizeJsSource(rawCode, fallbackName = '未�
   let code = String(rawCode || '').trim();
   if (code.startsWith('MHTJS3.')) {
     code = await callHost('crypto.decryptScript', { text: code });
+  } else if (/[\u0000-\u0008\u000E-\u001F\uFFFD]/.test(code) || /^[A-Z0-9]{4,12}\.[A-Za-z0-9+/_=-]{40,}$/.test(code)) {
+    throw new Error('当前内容源版本过旧或格式不兼容，请导入新版 .mht 源');
   }
   const tempId = 'inspect_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
   const tempSrc = { id: tempId, name: fallbackName, code };

@@ -1,10 +1,10 @@
 import { callHost } from './bridge.js';
 
 export const BUILD_INFO = {
-  version: '1.0.3',
-  build: '4',
+  version: '1.0.4',
+  build: '5',
   timestamp: '2026-12-26',
-  revision: 'player-download-audio-upgrade'
+  revision: 'image-decoder-search-fix'
 };
 
 export const DEFAULT_SETTINGS = {
