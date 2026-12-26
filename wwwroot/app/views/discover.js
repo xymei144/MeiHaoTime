@@ -2,7 +2,7 @@ import { state, clearRoutes, pushRoute, notify } from '../core/state.js';
 import { loadTmdbDiscover, loadArtworkCache, getCachedArtwork, enrichArtworkByTitle, saveSourceFallbackArtwork } from '../core/tmdb.js';
 import { loadZhuixinDiscover } from '../core/zhuixin.js';
 import { loadLiveSource } from '../core/m3u.js';
-import { getAllHomeSources, loadJsSourceDiscover, loadJsSourceDetail, loadVodDiscover, invokeJsLogin, getJsSourceMeta } from '../core/source-runtime.js';
+import { getAllHomeSources, loadJsSourceDiscover, loadJsSourceDetail, loadVodDiscover, invokeJsLogin, getJsSourceMeta, extractSourceBaseUrl, resolveSourceBaseUrlAsync } from '../core/source-runtime.js';
 import { setActiveSettingsSection } from './settings.js';
 import { formatSourceError } from '../core/diagnostics.js';
 import { callHost, showToast } from '../core/bridge.js';
@@ -448,12 +448,16 @@ function drawDiscover(root, activeSource) {
         <h2 class="rail-title">${escapeHtml(rail.title)}</h2>
         <button class="rail-more-btn" data-rail-more="${rIdx}">更多 ›</button>
       </div>
-      <div class="rail-track">
-        ${rail.items.map(item => {
-          const idx = allCards.length;
-          allCards.push(item);
-          return renderPosterCard(suppressHero ? { ...item, isLive: true } : item, idx);
-        }).join('')}
+      <div class="rail-track-wrap">
+        <button type="button" class="rail-nav-btn is-prev is-hidden" aria-label="向左滚动">‹</button>
+        <div class="rail-track">
+          ${rail.items.map(item => {
+            const idx = allCards.length;
+            allCards.push(item);
+            return renderPosterCard(suppressHero ? { ...item, isLive: true } : item, idx);
+          }).join('')}
+        </div>
+        <button type="button" class="rail-nav-btn is-next is-hidden" aria-label="向右滚动">›</button>
       </div>
     </section>
   `).join('');
@@ -527,31 +531,45 @@ function drawDiscover(root, activeSource) {
             <h2 class="section-title">继续观看</h2>
             <button class="section-more" id="btn-cw-more">全部历史 ›</button>
           </div>
-          <div class="cw-rail">
-            ${cwList.map((h, idx) => {
-              const dur = Number(h.durationSec || 0);
-              const pos = Number(h.positionSec || 0);
-              const pct = dur > 0 ? Math.min(99, Math.max(2, Math.round((pos / dur) * 100))) : 12;
-              const img = h.backdrop || h.poster || '';
-              const sub = [h.episodeTitle || '', dur > 0 ? `已看 ${pct}%` : ''].filter(Boolean).join(' · ') || '继续播放';
-              return `
-                <button class="cw-card" data-cw-idx="${idx}" title="${escapeHtml(h.title || '')}">
-                  <div class="cw-thumb">
-                    ${img ? `<img src="${escapeHtml(img)}" loading="lazy" alt="" onerror="window.__mhtImgError?.(this)" />` : ''}
-                    <div class="cw-play-badge">▶</div>
-                    <div class="cw-progress"><span style="width:${pct}%"></span></div>
-                  </div>
-                  <div class="cw-title">${escapeHtml(h.title || '未知影片')}</div>
-                  <div class="cw-sub">${escapeHtml(sub)}</div>
-                </button>
-              `;
-            }).join('')}
+          <div class="rail-track-wrap">
+            <button type="button" class="rail-nav-btn is-prev is-hidden" aria-label="向左滚动">‹</button>
+            <div class="cw-rail">
+              ${cwList.map((h, idx) => {
+                const dur = Number(h.durationSec || 0);
+                const pos = Number(h.positionSec || 0);
+                const pct = dur > 0 ? Math.min(99, Math.max(2, Math.round((pos / dur) * 100))) : 12;
+                const img = h.backdrop || h.poster || '';
+                const sub = [h.episodeTitle || '', dur > 0 ? `已看 ${pct}%` : ''].filter(Boolean).join(' · ') || '继续播放';
+                return `
+                  <button class="cw-card" data-cw-idx="${idx}" title="${escapeHtml(h.title || '')}">
+                    <div class="cw-thumb">
+                      ${img ? `<img src="${escapeHtml(img)}" loading="lazy" alt="" onerror="window.__mhtImgError?.(this)" />` : ''}
+                      <div class="cw-play-badge">▶</div>
+                      <div class="cw-progress"><span style="width:${pct}%"></span></div>
+                    </div>
+                    <div class="cw-title">${escapeHtml(h.title || '未知影片')}</div>
+                    <div class="cw-sub">${escapeHtml(sub)}</div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+            <button type="button" class="rail-nav-btn is-next is-hidden" aria-label="向右滚动">›</button>
           </div>
         </section>
       `;
     })()}
     ${discoverState.loading ? `<div class="empty-state"><div class="empty-title">正在加载 ${escapeHtml(activeSource.name)}...</div></div>` : ''}
-    ${discoverState.error ? `<div class="empty-state"><div class="empty-title">加载失败</div><div class="empty-sub">${escapeHtml(discoverState.error)}</div><button class="btn-tonal-pill" id="btn-retry-discover" style="margin-top:8px;">点击重试</button></div>` : ''}
+    ${discoverState.error ? (() => {
+      const needsVerify = activeSource?.group === 'JS' && /上一轮自动验证未完成|安全校验|登录|AUTH_REQUIRED|INTERACTION_REQUIRED|验证|超时/i.test(discoverState.error);
+      return `<div class="empty-state">
+        <div class="empty-title">加载失败</div>
+        <div class="empty-sub">${escapeHtml(discoverState.error)}</div>
+        <div style="display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap;justify-content:center;">
+          ${needsVerify ? `<button class="btn-primary-pill" id="btn-verify-discover" style="height:36px;padding:0 18px;">前往验证 / 登录</button>` : ''}
+          <button class="btn-tonal-pill" id="btn-retry-discover" style="height:36px;padding:0 18px;">点击重试</button>
+        </div>
+      </div>`;
+    })() : ''}
     ${railsHtml}
     <div style="height:88px;"></div>
   `;
@@ -746,10 +764,65 @@ function drawDiscover(root, activeSource) {
     state.tab = 'settings';
     notify();
   });
-  root.querySelector('#btn-retry-discover')?.addEventListener('click', () => {
-    invalidateDiscoverCache();
-    renderDiscover(root);
+  root.querySelector('#btn-verify-discover')?.addEventListener('click', async () => {
+    const verifyUrl = await resolveSourceBaseUrlAsync(activeSource.data);
+    if (!verifyUrl) {
+      showToast('未解析到该内容源站点地址');
+      return;
+    }
+    try {
+      const res = await callHost('browser.loginWeb', {
+        url: verifyUrl,
+        title: activeSource?.name || '安全校验 / 登录',
+        proxyUrl: state.settings.httpProxy || undefined
+      });
+      if (res?.ok) {
+        try {
+          for (let i = localStorage.length - 1; i >= 0; i--) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith(`mht_ss_${activeSource.id}_sess_`)) localStorage.removeItem(k);
+          }
+        } catch { }
+        showToast(`已完成校验并同步 ${res.cookieCount || 0} 条 Cookie`);
+        invalidateDiscoverCache(activeSource.id);
+        renderDiscover(root, true);
+      }
+    } catch (err) {
+      showToast(`验证失败：${err.message || err}`);
+    }
   });
+  root.querySelector('#btn-retry-discover')?.addEventListener('click', () => {
+    invalidateDiscoverCache(activeSource.id);
+    renderDiscover(root, true);
+  });
+
+  root.querySelectorAll('.chips-scroller').forEach(el => {
+    if (el._smoothWheelBound) return;
+    el._smoothWheelBound = true;
+    let target = el.scrollLeft;
+    let rafId = 0;
+    const step = () => {
+      const diff = target - el.scrollLeft;
+      if (Math.abs(diff) < 0.6) {
+        el.scrollLeft = target;
+        rafId = 0;
+        return;
+      }
+      el.scrollLeft += diff * 0.16;
+      rafId = requestAnimationFrame(step);
+    };
+    el.addEventListener('wheel', (e) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) {
+        e.preventDefault();
+        const maxScroll = el.scrollWidth - el.clientWidth;
+        if (!rafId) target = el.scrollLeft;
+        target = Math.max(0, Math.min(maxScroll, target + e.deltaY * 0.72));
+        if (!rafId) rafId = requestAnimationFrame(step);
+      }
+    }, { passive: false });
+  });
+
+  bindHorizontalRailControls(root);
 
   root.querySelectorAll('.poster-card').forEach(cardEl => {
     cardEl.addEventListener('click', () => {
@@ -776,6 +849,109 @@ function drawDiscover(root, activeSource) {
         params: { source: activeSource, catId: rail.id, title: rail.title, filterKey: rail.filterKey || '', filters: data?.filters || [], presetItems: rail.items }
       });
     });
+  });
+}
+
+function bindHorizontalRailControls(container) {
+  container.querySelectorAll('.rail-track-wrap').forEach(wrap => {
+    const track = wrap.querySelector('.rail-track, .cw-rail');
+    const prevBtn = wrap.querySelector('.rail-nav-btn.is-prev');
+    const nextBtn = wrap.querySelector('.rail-nav-btn.is-next');
+    if (!track || track._railCtrlBound) return;
+    track._railCtrlBound = true;
+
+    const updateNav = () => {
+      const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
+      const canScroll = maxScroll > 4;
+      if (prevBtn) prevBtn.classList.toggle('is-hidden', !canScroll || track.scrollLeft <= 2);
+      if (nextBtn) nextBtn.classList.toggle('is-hidden', !canScroll || track.scrollLeft >= maxScroll - 2);
+    };
+
+    prevBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      track.scrollBy({ left: -Math.max(320, track.clientWidth * 0.82), behavior: 'smooth' });
+    });
+    nextBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      track.scrollBy({ left: Math.max(320, track.clientWidth * 0.82), behavior: 'smooth' });
+    });
+
+    track.addEventListener('scroll', updateNav, { passive: true });
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateNav);
+      ro.observe(track);
+    }
+    requestAnimationFrame(updateNav);
+
+    // 鼠标按住左右拖拽滚动，超过 6px 拦截松手后的 click 避免误进详情页
+    let dragging = false;
+    let moved = false;
+    let startX = 0;
+    let startLeft = 0;
+    let suppressClickUntil = 0;
+
+    track.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      if (track.scrollWidth <= track.clientWidth + 4) return;
+      dragging = true;
+      moved = false;
+      startX = e.clientX;
+      startLeft = track.scrollLeft;
+    });
+    track.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      if (!moved && Math.abs(dx) > 6) {
+        moved = true;
+        track.classList.add('is-dragging');
+        try { track.setPointerCapture?.(e.pointerId); } catch { }
+      }
+      if (moved) {
+        track.scrollLeft = startLeft - dx;
+      }
+    });
+    const endDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      if (moved) {
+        suppressClickUntil = Date.now() + 260;
+        track.classList.remove('is-dragging');
+        try { track.releasePointerCapture?.(e.pointerId); } catch { }
+      }
+    };
+    track.addEventListener('pointerup', endDrag);
+    track.addEventListener('pointercancel', endDrag);
+    track.addEventListener('click', (e) => {
+      if (Date.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+
+    // 滚轮横向惯性滚动：Shift+滚轮 或 页面本身无垂直溢出时直接横滚
+    let target = track.scrollLeft;
+    let rafId = 0;
+    const step = () => {
+      const diff = target - track.scrollLeft;
+      if (Math.abs(diff) < 0.6) {
+        track.scrollLeft = target;
+        rafId = 0;
+        return;
+      }
+      track.scrollLeft += diff * 0.16;
+      rafId = requestAnimationFrame(step);
+    };
+    track.addEventListener('wheel', (e) => {
+      if (track.scrollWidth <= track.clientWidth + 4) return;
+      const noOuterVertScroll = container.scrollHeight <= container.clientHeight + 8;
+      if ((e.shiftKey || noOuterVertScroll) && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        const maxScroll = track.scrollWidth - track.clientWidth;
+        if (!rafId) target = track.scrollLeft;
+        target = Math.max(0, Math.min(maxScroll, target + e.deltaY * 0.85));
+        if (!rafId) rafId = requestAnimationFrame(step);
+      }
+    }, { passive: false });
   });
 }
 

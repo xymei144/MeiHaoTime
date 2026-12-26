@@ -717,9 +717,10 @@ function renderDanmakuHtml() {
       <div class="set-row">
         <div class="set-row-info">
           <div class="row-title">弹弹play 兼容服务地址</div>
+          <div class="row-sub">留空自动使用内置 B 站公开弹幕；如需使用自定义弹幕服务可在此填写</div>
         </div>
         <div class="set-row-ctrl" style="width:360px;">
-          <input id="dm-api" class="set-input" style="width:100%;" value="${escapeAttr(state.settings.danmakuApi || '')}" placeholder="粘贴弹弹play兼容服务地址" />
+          <input id="dm-api" class="set-input" style="width:100%;" value="${escapeAttr(state.settings.danmakuApi || '')}" placeholder="留空使用内置 B 站公开弹幕，或粘贴兼容服务地址" />
         </div>
       </div>
       <div class="set-row">

@@ -51,8 +51,8 @@ const CODE_MESSAGES = {
   INVALID_RESPONSE: '内容源返回的数据格式无效',
   CANCELLED: '操作已取消',
   TIMEOUT: '请求或处理超时，请稍后重试',
-  INTERACTION_REQUIRED: '网站需要真实交互或登录验证',
-  BROWSER_REJECTED: '网站拒绝了当前网页环境',
+  INTERACTION_REQUIRED: '该内容源需要人工安全校验或登录，请在内容源列表右键点击「安全校验 / 登录」完成验证',
+  BROWSER_REJECTED: '该内容源需要人工安全校验或登录，请在内容源列表右键点击「安全校验 / 登录」完成验证',
   SESSION_SYNC_FAILED: '网页 Cookie 同步失败',
   SESSION_CHANGED: '网页会话已变化，请重试'
 };
@@ -63,6 +63,9 @@ export function formatSourceError(err) {
   if (mhtIdx >= 0) {
     try {
       const parsed = JSON.parse(raw.slice(mhtIdx + 10));
+      if (parsed.code === 'INTERACTION_REQUIRED' || parsed.code === 'BROWSER_REJECTED') {
+        return CODE_MESSAGES.INTERACTION_REQUIRED;
+      }
       return parsed.message || CODE_MESSAGES[parsed.code] || raw;
     } catch { }
   }
@@ -72,8 +75,10 @@ export function formatSourceError(err) {
   if (/410|Gone/i.test(raw)) return 'HTTP 410：资源或临时地址已失效，请重新加载';
   if (/429|Too Many/i.test(raw)) return CODE_MESSAGES.RATE_LIMITED;
   if (/SSL|TLS|certificate/i.test(raw)) return 'HTTPS 证书验证或 TLS 握手失败';
+  if (/网页验证未通过|网页验证超时|cf-chl-|Just a moment|SafeLine|需要完成登录|需要人工安全校验/i.test(raw)) {
+    return CODE_MESSAGES.INTERACTION_REQUIRED;
+  }
   if (/timeout|timed out/i.test(raw)) return '请求超时，请检查网络与内容源';
-  if (/cf-chl-|Just a moment|SafeLineChallenge/i.test(raw)) return '网站返回访问验证页面，当前会话尚未通过验证';
   if (/is not defined|Invalid or unexpected token|Unexpected token|加密模块校验或解密失败|不是有效的 MHT3 加密模块|版本过旧或格式不兼容/i.test(raw)) {
     return '当前内容源版本过旧或格式不兼容，请导入新版 .mht 源后重试';
   }

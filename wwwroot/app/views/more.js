@@ -23,7 +23,7 @@ export async function renderMoreGrid(root, params) {
     const filtersHtml = filters.length > 0 ? `
       <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:18px;">
         ${filters.map(f => `
-          <div style="display:flex;align-items:center;gap:8px;overflow-x:auto;scrollbar-width:none;">
+          <div class="chips-scroller-more" style="display:flex;align-items:center;gap:8px;overflow-x:auto;scrollbar-width:none;">
             <span style="font-size:12px;color:var(--text-secondary);min-width:42px;">${escapeHtml(f.title)}</span>
             ${f.enumOptions.map(o => `
               <button class="chip-btn ${filterState[f.name] === o.value ? 'is-active' : ''}" data-mf-key="${escapeAttr(f.name)}" data-mf-val="${escapeAttr(o.value)}" style="height:30px;padding:0 12px;font-size:12.5px;">${escapeHtml(o.title)}</button>
@@ -54,6 +54,32 @@ export async function renderMoreGrid(root, params) {
     `;
 
     root.querySelector('#more-back-btn')?.addEventListener('click', () => popRoute());
+
+    root.querySelectorAll('.chips-scroller-more').forEach(el => {
+      if (el._smoothWheelBound) return;
+      el._smoothWheelBound = true;
+      let target = el.scrollLeft;
+      let rafId = 0;
+      const step = () => {
+        const diff = target - el.scrollLeft;
+        if (Math.abs(diff) < 0.6) {
+          el.scrollLeft = target;
+          rafId = 0;
+          return;
+        }
+        el.scrollLeft += diff * 0.16;
+        rafId = requestAnimationFrame(step);
+      };
+      el.addEventListener('wheel', (e) => {
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) {
+          e.preventDefault();
+          const maxScroll = el.scrollWidth - el.clientWidth;
+          if (!rafId) target = el.scrollLeft;
+          target = Math.max(0, Math.min(maxScroll, target + e.deltaY * 0.72));
+          if (!rafId) rafId = requestAnimationFrame(step);
+        }
+      }, { passive: false });
+    });
 
     root.querySelectorAll('[data-mf-key]').forEach(btn => {
       btn.addEventListener('click', async () => {

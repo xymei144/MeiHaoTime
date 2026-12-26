@@ -1,7 +1,7 @@
 import { callHost } from './bridge.js';
 
 export const BUILD_INFO = {
-  version: '1.0.4',
+  version: '1.0.5',
   build: '5',
   timestamp: '2026-12-26',
   revision: 'image-decoder-search-fix'
@@ -246,6 +246,7 @@ export async function loadInitialState() {
       callHost('storage.get', { key: 'search_history' })
     ]);
     if (rawSettings) state.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(rawSettings), navLayout: 'sidebar' };
+    if (state.settings.danmakuApi === 'https://danmu.tvfans.top') state.settings.danmakuApi = '';
     if (rawSources) {
       const parsed = JSON.parse(rawSources);
       state.sources = {

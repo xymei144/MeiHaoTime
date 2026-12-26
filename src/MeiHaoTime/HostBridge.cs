@@ -30,7 +30,24 @@ public sealed class HostBridge : IDisposable
     private readonly SemaphoreSlim _downloadQueueSem = new(3, 3);
     private readonly ConcurrentDictionary<string, Form> _browserSessions = new();
     private readonly ConcurrentDictionary<string, bool> _proxyDomains = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, bool> _chromeHttpDomains = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ChromeHttpWorker> _chromeWorkers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, List<(string Name, string Value)>> _chromePendingHeaders = new();
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _chromePendingTcs = new();
+    private readonly SemaphoreSlim _wvEnvLock = new(1, 1);
     private readonly ConcurrentDictionary<string, string> _cfCookies = new(StringComparer.OrdinalIgnoreCase);
+
+    private void LogChromeHttp(string msg)
+    {
+#if DEBUG
+        try
+        {
+            var logPath = Path.Combine(_paths.DataRoot, "chrome_http.log");
+            File.AppendAllText(logPath, $"[{DateTime.Now:HH:mm:ss.fff}] {msg}{Environment.NewLine}");
+        }
+        catch { }
+#endif
+    }
     private readonly ConcurrentDictionary<string, Task<string?>> _cfInflight = new(StringComparer.OrdinalIgnoreCase);
     private string? _detectedProxy;
     private DateTime _proxyCheckedAt = DateTime.MinValue;
@@ -50,6 +67,48 @@ public sealed class HostBridge : IDisposable
                 return cp;
             }
         }
+    }
+
+    private static void ConfigurePopupWebView(CoreWebView2 core)
+    {
+#if !DEBUG
+        core.Settings.AreDevToolsEnabled = false;
+#endif
+        core.Settings.AreDefaultContextMenusEnabled = false;
+        core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+        core.Settings.IsStatusBarEnabled = false;
+        core.Settings.IsGeneralAutofillEnabled = false;
+        core.Settings.IsPasswordAutosaveEnabled = false;
+    }
+
+    private static string MergeCookies(string? existing, IEnumerable<string> setCookieHeaders)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>();
+        void AddPair(string name, string val)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return;
+            if (!map.ContainsKey(name)) order.Add(name);
+            map[name] = val;
+        }
+        if (!string.IsNullOrWhiteSpace(existing))
+        {
+            foreach (var part in existing.Split(';'))
+            {
+                var p = part.Trim();
+                var eq = p.IndexOf('=');
+                if (eq > 0) AddPair(p[..eq].Trim(), p[(eq + 1)..].Trim());
+            }
+        }
+        foreach (var raw in setCookieHeaders)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            var semi = raw.IndexOf(';');
+            var first = (semi >= 0 ? raw[..semi] : raw).Trim();
+            var eq = first.IndexOf('=');
+            if (eq > 0) AddPair(first[..eq].Trim(), first[(eq + 1)..].Trim());
+        }
+        return string.Join("; ", order.Where(k => map.ContainsKey(k)).Select(k => $"{k}={map[k]}"));
     }
 
     private void ShowModalBrowserWindow(Form win)
@@ -341,6 +400,8 @@ public sealed class HostBridge : IDisposable
             "mpv.loadSub" => _mpv.LoadExternalSub(payload.TryGetProperty("path", out var lsubP) ? (lsubP.GetString() ?? "") : ""),
             "mpv.getGpuInfo" => GetGpuInfoJson(),
             "mpv.osd" => OnUi(() => { _mpvOverlay?.ShowOsd(payload.TryGetProperty("text", out var t) ? (t.GetString() ?? "") : ""); return true; }),
+            "mpv.danmakuEmit" => OnUi(() => { _mpvOverlay?.EmitDanmakuBatch(payload); return true; }),
+            "mpv.danmakuClear" => OnUi(() => { _mpvOverlay?.ClearDanmaku(); return true; }),
             "mpv.stop" => MpvStopOffUi(),
 
             // Lossless Scaling (external frame-gen integration)
@@ -455,10 +516,9 @@ public sealed class HostBridge : IDisposable
         }
 
         var host = uri.Host;
-        var interactive = p.TryGetProperty("interactive", out var intEl) && intEl.ValueKind == JsonValueKind.True;
         var timeoutMs = p.TryGetProperty("timeoutMs", out var tEl) && tEl.TryGetInt32(out var tm)
-            ? Math.Clamp(tm, 5000, interactive ? 180000 : 45000)
-            : (interactive ? 120000 : 25000);
+            ? Math.Clamp(tm, 5000, 15000)
+            : 12000;
         var customUa = p.TryGetProperty("userAgent", out var uaEl) && uaEl.ValueKind == JsonValueKind.String ? uaEl.GetString() : null;
         var successExpr = p.TryGetProperty("success", out var sEl) && sEl.TryGetProperty("expression", out var seEl) ? seEl.GetString() : null;
         var failureExpr = p.TryGetProperty("failure", out var fEl) && fEl.TryGetProperty("expression", out var feEl) ? feEl.GetString() : null;
@@ -476,19 +536,13 @@ public sealed class HostBridge : IDisposable
             bool navDone = false;
             var initTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            await OnUiAsync(async () =>
+            var solverDir = Path.Combine(_paths.WebViewUserData, "cf_solver_" + Guid.NewGuid().ToString("N")[..8]);
+            await _wvEnvLock.WaitAsync().ConfigureAwait(false);
+            try
             {
-                hiddenForm = interactive
-                    ? new Form
-                    {
-                        Text = "账号登录 · 莓好时光",
-                        ShowInTaskbar = true,
-                        FormBorderStyle = FormBorderStyle.Sizable,
-                        StartPosition = FormStartPosition.CenterParent,
-                        Size = new Size(1024, 720),
-                        BackColor = Color.FromArgb(14, 16, 21)
-                    }
-                    : new HiddenToolForm
+                await OnUiAsync(async () =>
+                {
+                    hiddenForm = new HiddenToolForm
                     {
                         ShowInTaskbar = false,
                         Opacity = 0,
@@ -497,26 +551,30 @@ public sealed class HostBridge : IDisposable
                         Location = new Point(-32000, -32000),
                         Size = new Size(1024, 720)
                     };
-                wv = new WebView2 { Dock = DockStyle.Fill };
-                hiddenForm.Controls.Add(wv);
-                if (interactive) ShowModalBrowserWindow(hiddenForm);
-                else hiddenForm.Show();
+                    wv = new WebView2 { Dock = DockStyle.Fill };
+                    hiddenForm.Controls.Add(wv);
+                    hiddenForm.Show();
 
-                var solverDir = Path.Combine(_paths.WebViewUserData, "cf_solver");
-                Directory.CreateDirectory(solverDir);
-                var solverArgs = string.IsNullOrWhiteSpace(proxyUrl)
-                    ? "--disk-cache-size=33554432 --media-cache-size=16777216"
-                    : $"--proxy-server={proxyUrl} --disk-cache-size=33554432 --media-cache-size=16777216";
-                var opts = new CoreWebView2EnvironmentOptions(solverArgs);
-                var env = await CoreWebView2Environment.CreateAsync(null, solverDir, opts);
-                await wv.EnsureCoreWebView2Async(env);
-                if (!string.IsNullOrWhiteSpace(customUa))
-                    wv.CoreWebView2.Settings.UserAgent = customUa;
-                wv.CoreWebView2.NavigationCompleted += (_, _) => { navDone = true; };
-                wv.Source = uri;
-                initTcs.TrySetResult(true);
-                return true;
-            }).ConfigureAwait(false);
+                    Directory.CreateDirectory(solverDir);
+                    var solverArgs = string.IsNullOrWhiteSpace(proxyUrl)
+                        ? "--disk-cache-size=16777216 --media-cache-size=8388608"
+                        : $"--proxy-server={proxyUrl} --disk-cache-size=16777216 --media-cache-size=8388608";
+                    var opts = new CoreWebView2EnvironmentOptions(solverArgs);
+                    var env = await CoreWebView2Environment.CreateAsync(null, solverDir, opts);
+                    await wv.EnsureCoreWebView2Async(env);
+                    ConfigurePopupWebView(wv.CoreWebView2);
+                    if (!string.IsNullOrWhiteSpace(customUa))
+                        wv.CoreWebView2.Settings.UserAgent = customUa;
+                    wv.CoreWebView2.NavigationCompleted += (_, _) => { navDone = true; };
+                    wv.Source = uri;
+                    initTcs.TrySetResult(true);
+                    return true;
+                }).ConfigureAwait(false);
+            }
+            finally
+            {
+                _wvEnvLock.Release();
+            }
 
             await initTcs.Task.ConfigureAwait(false);
 
@@ -558,10 +616,9 @@ public sealed class HostBridge : IDisposable
             }
 
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-            bool promotedInteractive = interactive;
             while (DateTime.UtcNow < deadline && hiddenForm != null && !hiddenForm.IsDisposed && wv != null)
             {
-                if (!promotedInteractive && navDone)
+                if (navDone)
                 {
                     var probeTitle = await OnUiAsync(() =>
                     {
@@ -578,37 +635,7 @@ public sealed class HostBridge : IDisposable
                         || probeTitle.cur.Contains("signin", StringComparison.OrdinalIgnoreCase);
                     if (needsHuman)
                     {
-                        promotedInteractive = true;
-                        deadline = DateTime.UtcNow.AddMilliseconds(90000);
-                        await OnUiAsync(async () =>
-                        {
-                            var visibleWin = new Form
-                            {
-                                Text = $"「{host}」需要完成登录或安全验证，完成后将自动关闭",
-                                ShowInTaskbar = true,
-                                FormBorderStyle = FormBorderStyle.Sizable,
-                                StartPosition = FormStartPosition.CenterParent,
-                                Size = new Size(1024, 720),
-                                BackColor = Color.FromArgb(14, 16, 21)
-                            };
-                            var visWv = new WebView2 { Dock = DockStyle.Fill };
-                            visibleWin.Controls.Add(visWv);
-                            var oldHidden = hiddenForm;
-                            hiddenForm = visibleWin;
-                            wv = visWv;
-                            ShowModalBrowserWindow(visibleWin);
-                            try { oldHidden?.Close(); oldHidden?.Dispose(); } catch { }
-                            var solverDir2 = Path.Combine(_paths.WebViewUserData, "cf_solver");
-                            var opts2 = new CoreWebView2EnvironmentOptions(string.IsNullOrWhiteSpace(proxyUrl)
-                                ? "--disk-cache-size=33554432 --media-cache-size=16777216"
-                                : $"--proxy-server={proxyUrl} --disk-cache-size=33554432 --media-cache-size=16777216");
-                            var env2 = await CoreWebView2Environment.CreateAsync(null, solverDir2, opts2);
-                            await visWv.EnsureCoreWebView2Async(env2);
-                            if (!string.IsNullOrWhiteSpace(customUa)) visWv.CoreWebView2.Settings.UserAgent = customUa;
-                            visWv.CoreWebView2.NavigationCompleted += (_, _) => { navDone = true; };
-                            visWv.Source = uri;
-                            return true;
-                        }).ConfigureAwait(false);
+                        throw new InvalidOperationException("MHT_BROWSER:" + JsonSerializer.Serialize(new { code = "INTERACTION_REQUIRED", message = "该内容源需要人工安全校验或登录，请在内容源列表右键点击「安全校验 / 登录」完成一次验证" }));
                     }
                 }
                 if (navDone && !string.IsNullOrWhiteSpace(failureExpr))
@@ -756,40 +783,48 @@ public sealed class HostBridge : IDisposable
             WebView2? wv = null;
             bool navDone = false;
 
-            await OnUiAsync(async () =>
+            await _wvEnvLock.WaitAsync().ConfigureAwait(false);
+            try
             {
-                hiddenForm = new HiddenToolForm
+                await OnUiAsync(async () =>
                 {
-                    ShowInTaskbar = false,
-                    Opacity = 0,
-                    FormBorderStyle = FormBorderStyle.None,
-                    StartPosition = FormStartPosition.Manual,
-                    Location = new Point(-32000, -32000),
-                    Size = new Size(900, 600)
-                };
-                wv = new WebView2 { Dock = DockStyle.Fill };
-                hiddenForm.Controls.Add(wv);
-                hiddenForm.Show();
+                    hiddenForm = new HiddenToolForm
+                    {
+                        ShowInTaskbar = false,
+                        Opacity = 0,
+                        FormBorderStyle = FormBorderStyle.None,
+                        StartPosition = FormStartPosition.Manual,
+                        Location = new Point(-32000, -32000),
+                        Size = new Size(900, 600)
+                    };
+                    wv = new WebView2 { Dock = DockStyle.Fill };
+                    hiddenForm.Controls.Add(wv);
+                    hiddenForm.Show();
 
-                var solverDir = Path.Combine(_paths.WebViewUserData, "cf_solver");
-                Directory.CreateDirectory(solverDir);
-                var solverArgs = string.IsNullOrWhiteSpace(proxyUrl)
-                    ? "--disk-cache-size=33554432 --media-cache-size=16777216"
-                    : $"--proxy-server={proxyUrl} --disk-cache-size=33554432 --media-cache-size=16777216";
-                var opts = new CoreWebView2EnvironmentOptions(solverArgs);
-                var env = await CoreWebView2Environment.CreateAsync(null, solverDir, opts);
-                await wv.EnsureCoreWebView2Async(env);
-                wv.CoreWebView2.NavigationCompleted += (_, _) => { navDone = true; };
-                wv.Source = new Uri(url);
-                tcs.TrySetResult(true);
-                return true;
-            }).ConfigureAwait(false);
+                    var solverDir = Path.Combine(_paths.WebViewUserData, "cf_solver_" + Guid.NewGuid().ToString("N")[..8]);
+                    Directory.CreateDirectory(solverDir);
+                    var solverArgs = string.IsNullOrWhiteSpace(proxyUrl)
+                        ? "--disk-cache-size=16777216 --media-cache-size=8388608"
+                        : $"--proxy-server={proxyUrl} --disk-cache-size=16777216 --media-cache-size=8388608";
+                    var opts = new CoreWebView2EnvironmentOptions(solverArgs);
+                    var env = await CoreWebView2Environment.CreateAsync(null, solverDir, opts);
+                    await wv.EnsureCoreWebView2Async(env);
+                    ConfigurePopupWebView(wv.CoreWebView2);
+                    wv.CoreWebView2.NavigationCompleted += (_, _) => { navDone = true; };
+                    wv.Source = new Uri(url);
+                    tcs.TrySetResult(true);
+                    return true;
+                }).ConfigureAwait(false);
+            }
+            finally
+            {
+                _wvEnvLock.Release();
+            }
 
             await tcs.Task.ConfigureAwait(false);
 
             string? cookieHeader = null;
-            bool promotedChallenge = false;
-            int maxChecks = 20;
+            int maxChecks = 10;
             for (int i = 0; i < maxChecks; i++)
             {
                 await Task.Delay(500).ConfigureAwait(false);
@@ -822,40 +857,6 @@ public sealed class HostBridge : IDisposable
                     if (!string.IsNullOrWhiteSpace(check.html))
                         _cfLastHtml[host] = check.html;
                     break;
-                }
-
-                if (!promotedChallenge && i >= 7 && check.challenging)
-                {
-                    promotedChallenge = true;
-                    maxChecks = 60;
-                    await OnUiAsync(async () =>
-                    {
-                        var visibleWin = new Form
-                        {
-                            Text = $"「{host}」需要完成安全验证，通过后将自动关闭",
-                            ShowInTaskbar = true,
-                            FormBorderStyle = FormBorderStyle.Sizable,
-                            StartPosition = FormStartPosition.CenterParent,
-                            Size = new Size(920, 640),
-                            BackColor = Color.FromArgb(14, 16, 21)
-                        };
-                        var visWv = new WebView2 { Dock = DockStyle.Fill };
-                        visibleWin.Controls.Add(visWv);
-                        var oldHidden = hiddenForm;
-                        hiddenForm = visibleWin;
-                        wv = visWv;
-                        ShowModalBrowserWindow(visibleWin);
-                        try { oldHidden?.Close(); oldHidden?.Dispose(); } catch { }
-                        var solverDir2 = Path.Combine(_paths.WebViewUserData, "cf_solver");
-                        var opts2 = new CoreWebView2EnvironmentOptions(string.IsNullOrWhiteSpace(proxyUrl)
-                            ? "--disk-cache-size=33554432 --media-cache-size=16777216"
-                            : $"--proxy-server={proxyUrl} --disk-cache-size=33554432 --media-cache-size=16777216");
-                        var env2 = await CoreWebView2Environment.CreateAsync(null, solverDir2, opts2);
-                        await visWv.EnsureCoreWebView2Async(env2);
-                        visWv.CoreWebView2.NavigationCompleted += (_, _) => { navDone = true; };
-                        visWv.Source = new Uri(url);
-                        return true;
-                    }).ConfigureAwait(false);
                 }
             }
 
@@ -917,6 +918,7 @@ public sealed class HostBridge : IDisposable
         var timeoutSec = p.TryGetProperty("timeoutSec", out var toEl) && toEl.TryGetInt32(out var t) ? Math.Clamp(t, 3, 90) : 25;
         var allowRedirects = !p.TryGetProperty("allowRedirects", out var arEl) || arEl.GetBoolean();
         var explicitProxy = p.TryGetProperty("proxyUrl", out var prEl) && prEl.ValueKind == JsonValueKind.String ? prEl.GetString() : null;
+        var skipAntiBot = p.TryGetProperty("skipAntiBot", out var saEl) && saEl.ValueKind == JsonValueKind.True;
         var host = Uri.TryCreate(url, UriKind.Absolute, out var parsedUri) ? parsedUri.Host : "";
 
         string contentType = "application/x-www-form-urlencoded";
@@ -1015,6 +1017,22 @@ public sealed class HostBridge : IDisposable
                 foreach (var h in res.Headers) outHeaders[h.Key] = string.Join(", ", h.Value);
                 foreach (var h in res.Content.Headers) outHeaders[h.Key] = string.Join(", ", h.Value);
 
+                if (!string.IsNullOrEmpty(host) && res.Headers.TryGetValues("Set-Cookie", out var setCookies))
+                {
+                    var setCookieList = setCookies.ToList();
+                    if (setCookieList.Count > 0)
+                    {
+                        var existingCookie = _cfCookies.TryGetValue(host, out var prevCk) ? prevCk : null;
+                        var merged = MergeCookies(existingCookie, setCookieList);
+                        if (!string.IsNullOrWhiteSpace(merged))
+                        {
+                            _cfCookies[host] = merged;
+                            SaveSpaceCookies();
+                        }
+                        outHeaders["set-cookie"] = string.Join("\n", setCookieList);
+                    }
+                }
+
                 string? bodyText = respType == "base64" ? null : Encoding.UTF8.GetString(bytes);
                 string? bodyBase64 = respType == "base64" ? Convert.ToBase64String(bytes) : null;
 
@@ -1032,6 +1050,27 @@ public sealed class HostBridge : IDisposable
             : (!string.IsNullOrEmpty(host) && _proxyDomains.ContainsKey(host) ? await DetectLocalProxyAsync().ConfigureAwait(false) : null);
 
         (int Status, bool Ok, string FinalUrl, Dictionary<string, string> Headers, string? Body, string? BodyBase64) result;
+        if (methodStr.Equals("GET", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(host) && _chromeHttpDomains.ContainsKey(host))
+        {
+            try
+            {
+                result = await SendViaChromeHttpAsync(url, methodStr, reqHeaders, cachedCookie, hasExplicitCookie, rawBodyBytes, rawBodyStr, contentType, respType, timeoutSec, usedProxy).ConfigureAwait(false);
+                if (result.Ok && !LooksLikeAntiBot(result.Status, result.Headers, result.Body))
+                {
+                    return new
+                    {
+                        status = result.Status,
+                        ok = result.Ok,
+                        url = result.FinalUrl,
+                        headers = result.Headers,
+                        body = result.Body,
+                        bodyBase64 = result.BodyBase64
+                    };
+                }
+            }
+            catch { }
+        }
+
         try
         {
             result = await SendOnceAsync(usedProxy, cachedCookie).ConfigureAwait(false);
@@ -1058,7 +1097,63 @@ public sealed class HostBridge : IDisposable
             }
         }
 
-        if (methodStr.Equals("GET", StringComparison.OrdinalIgnoreCase) && LooksLikeAntiBot(result.Status, result.Headers, result.Body))
+        if (!result.Ok && !string.IsNullOrEmpty(host) && result.Headers.ContainsKey("set-cookie")
+            && _cfCookies.TryGetValue(host, out var refreshedCookie)
+            && !string.Equals(refreshedCookie, cachedCookie, StringComparison.Ordinal))
+        {
+            try
+            {
+                result = await SendOnceAsync(usedProxy, refreshedCookie).ConfigureAwait(false);
+            }
+            catch { }
+        }
+
+        if (!skipAntiBot && LooksLikeAntiBot(result.Status, result.Headers, result.Body))
+        {
+            try
+            {
+                var chromeRes = await SendViaChromeHttpAsync(url, methodStr, reqHeaders, cachedCookie, hasExplicitCookie, rawBodyBytes, rawBodyStr, contentType, respType, timeoutSec, usedProxy).ConfigureAwait(false);
+                LogChromeHttp($"DIRECT {host} => status={chromeRes.Status} ok={chromeRes.Ok} len={(chromeRes.Body ?? chromeRes.BodyBase64 ?? "").Length} antibot={LooksLikeAntiBot(chromeRes.Status, chromeRes.Headers, chromeRes.Body)}");
+                if (chromeRes.Ok && !LooksLikeAntiBot(chromeRes.Status, chromeRes.Headers, chromeRes.Body))
+                {
+                    result = chromeRes;
+                    if (!string.IsNullOrEmpty(host)) _chromeHttpDomains[host] = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogChromeHttp($"DIRECT_ERR {host} => {ex.GetType().Name}: {ex.Message}");
+            }
+
+            if ((!result.Ok || LooksLikeAntiBot(result.Status, result.Headers, result.Body))
+                && string.IsNullOrWhiteSpace(explicitProxy) && string.IsNullOrWhiteSpace(usedProxy))
+            {
+                var detected = await DetectLocalProxyAsync().ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(detected))
+                {
+                    try
+                    {
+                        var chromeProxied = await SendViaChromeHttpAsync(url, methodStr, reqHeaders, cachedCookie, hasExplicitCookie, rawBodyBytes, rawBodyStr, contentType, respType, timeoutSec, detected).ConfigureAwait(false);
+                        LogChromeHttp($"PROXY {host} ({detected}) => status={chromeProxied.Status} ok={chromeProxied.Ok} len={(chromeProxied.Body ?? chromeProxied.BodyBase64 ?? "").Length} antibot={LooksLikeAntiBot(chromeProxied.Status, chromeProxied.Headers, chromeProxied.Body)}");
+                        if (chromeProxied.Ok && !LooksLikeAntiBot(chromeProxied.Status, chromeProxied.Headers, chromeProxied.Body))
+                        {
+                            result = chromeProxied;
+                            if (!string.IsNullOrEmpty(host))
+                            {
+                                _proxyDomains[host] = true;
+                                _chromeHttpDomains[host] = true;
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        LogChromeHttp($"PROXY_ERR {host} => {ex.GetType().Name}: {ex.Message}");
+                    }
+                }
+            }
+        }
+
+        if (false && !skipAntiBot && methodStr.Equals("GET", StringComparison.OrdinalIgnoreCase) && LooksLikeAntiBot(result.Status, result.Headers, result.Body))
         {
             var solved = await SolveChallengeHiddenAsync(url, usedProxy).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(solved.CookieHeader))
@@ -1119,6 +1214,240 @@ public sealed class HostBridge : IDisposable
             body = result.Body,
             bodyBase64 = result.BodyBase64
         };
+    }
+
+    private sealed class ChromeHttpWorker : IDisposable
+    {
+        public readonly SemaphoreSlim InitLock = new(1, 1);
+        public HiddenToolForm? Form;
+        public WebView2? WebView;
+        public bool Ready;
+
+        public void Dispose()
+        {
+            Ready = false;
+            try { Form?.BeginInvoke(() => { try { Form.Close(); Form.Dispose(); } catch { } }); } catch { }
+            InitLock.Dispose();
+        }
+    }
+
+    private async Task<ChromeHttpWorker> GetReadyChromeWorkerAsync(string? proxyUrl)
+    {
+        var workerKey = string.IsNullOrWhiteSpace(proxyUrl) ? "direct" : proxyUrl.Trim();
+        var worker = _chromeWorkers.GetOrAdd(workerKey, _ => new ChromeHttpWorker());
+        if (worker.Ready && worker.WebView != null && worker.Form != null && !worker.Form.IsDisposed)
+            return worker;
+
+        await _wvEnvLock.WaitAsync().ConfigureAwait(false);
+        await worker.InitLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (worker.Ready && worker.WebView != null && worker.Form != null && !worker.Form.IsDisposed)
+                return worker;
+
+            var navTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await OnUiAsync(async () =>
+            {
+                var hf = new HiddenToolForm
+                {
+                    ShowInTaskbar = false,
+                    Opacity = 0,
+                    FormBorderStyle = FormBorderStyle.None,
+                    StartPosition = FormStartPosition.Manual,
+                    Location = new Point(-32000, -32000),
+                    Size = new Size(800, 600)
+                };
+                var wv = new WebView2 { Dock = DockStyle.Fill };
+                hf.Controls.Add(wv);
+                hf.Show();
+
+                var keyHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(workerKey)))[..12].ToLowerInvariant();
+                var dataDir = Path.Combine(_paths.WebViewUserData, "chrome_http_" + keyHash);
+                Directory.CreateDirectory(dataDir);
+                var args = "--disable-web-security --disable-features=IsolateOrigins,site-per-process --disk-cache-size=16777216 --media-cache-size=8388608";
+                if (!string.IsNullOrWhiteSpace(proxyUrl))
+                    args += $" --proxy-server={proxyUrl}";
+                var env = await CoreWebView2Environment.CreateAsync(null, dataDir, new CoreWebView2EnvironmentOptions(args));
+                await wv.EnsureCoreWebView2Async(env);
+                ConfigurePopupWebView(wv.CoreWebView2);
+
+                wv.CoreWebView2.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+                wv.CoreWebView2.WebResourceRequested += (_, e) =>
+                {
+                    if (string.Equals(e.Request.Uri, "https://mht.local.bridge/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var ms = new MemoryStream(Encoding.UTF8.GetBytes("<!doctype html><html><body></body></html>"));
+                        e.Response = wv.CoreWebView2.Environment.CreateWebResourceResponse(ms, 200, "OK", "Content-Type: text/html; charset=utf-8");
+                        return;
+                    }
+                    if (e.Request.Headers.Contains("X-Mht-Req-Id"))
+                    {
+                        var reqId = e.Request.Headers.GetHeader("X-Mht-Req-Id");
+                        e.Request.Headers.RemoveHeader("X-Mht-Req-Id");
+                        if (!string.IsNullOrEmpty(reqId) && _chromePendingHeaders.TryRemove(reqId, out var hdrs))
+                        {
+                            foreach (var (hn, hv) in hdrs)
+                            {
+                                try { e.Request.Headers.SetHeader(hn, hv); } catch { }
+                            }
+                        }
+                    }
+                };
+                wv.CoreWebView2.WebMessageReceived += (_, args) =>
+                {
+                    try
+                    {
+                        var msg = args.TryGetWebMessageAsString();
+                        if (string.IsNullOrWhiteSpace(msg)) return;
+                        using var doc = JsonDocument.Parse(msg);
+                        var root = doc.RootElement.Clone();
+                        if (root.TryGetProperty("reqId", out var idEl))
+                        {
+                            var reqId = idEl.GetString() ?? "";
+                            if (_chromePendingTcs.TryRemove(reqId, out var tcs))
+                                tcs.TrySetResult(root);
+                        }
+                    }
+                    catch { }
+                };
+                wv.CoreWebView2.NavigationCompleted += (_, _) => navTcs.TrySetResult(true);
+
+                worker.Form = hf;
+                worker.WebView = wv;
+                wv.Source = new Uri("https://mht.local.bridge/");
+                return true;
+            }).ConfigureAwait(false);
+
+            await Task.WhenAny(navTcs.Task, Task.Delay(8000)).ConfigureAwait(false);
+            worker.Ready = true;
+            return worker;
+        }
+        finally
+        {
+            worker.InitLock.Release();
+            _wvEnvLock.Release();
+        }
+    }
+
+    private async Task<(int Status, bool Ok, string FinalUrl, Dictionary<string, string> Headers, string? Body, string? BodyBase64)> SendViaChromeHttpAsync(
+        string url, string methodStr, List<(string Name, string Value)> reqHeaders, string? extraCookie, bool hasExplicitCookie,
+        byte[]? rawBodyBytes, string? rawBodyStr, string contentType, string respType, int timeoutSec, string? proxyUrl)
+    {
+        var worker = await GetReadyChromeWorkerAsync(proxyUrl).ConfigureAwait(false);
+        var wv = worker.WebView ?? throw new InvalidOperationException("ChromeHttpWorker not ready");
+        var reqId = Guid.NewGuid().ToString("N");
+        var finalHeaders = new List<(string Name, string Value)>();
+        foreach (var (name, val) in reqHeaders)
+        {
+            if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
+            if (name.Equals("Cookie", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(extraCookie))
+                finalHeaders.Add((name, $"{val}; {extraCookie}"));
+            else
+                finalHeaders.Add((name, val));
+        }
+        if (rawBodyBytes != null || rawBodyStr != null)
+            finalHeaders.Add(("Content-Type", contentType));
+        if (!finalHeaders.Any(h => h.Name.Equals("Accept-Language", StringComparison.OrdinalIgnoreCase)))
+            finalHeaders.Add(("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8"));
+        if (!finalHeaders.Any(h => h.Name.Equals("Accept", StringComparison.OrdinalIgnoreCase)))
+            finalHeaders.Add(("Accept", "*/*"));
+        if (!hasExplicitCookie && !string.IsNullOrEmpty(extraCookie))
+            finalHeaders.Add(("Cookie", extraCookie));
+
+        string? bodyB64 = null;
+        if (rawBodyBytes != null) bodyB64 = Convert.ToBase64String(rawBodyBytes);
+        else if (rawBodyStr != null) bodyB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(rawBodyStr));
+
+        var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _chromePendingHeaders[reqId] = finalHeaders;
+        _chromePendingTcs[reqId] = tcs;
+
+        try
+        {
+            var jsPayload = JsonSerializer.Serialize(new { reqId, url, method = methodStr.ToUpperInvariant(), bodyB64 });
+            var js = $@"
+(async () => {{
+  const cfg = {jsPayload};
+  try {{
+    const opts = {{ method: cfg.method, headers: {{ 'X-Mht-Req-Id': cfg.reqId }}, credentials: 'include' }};
+    if (cfg.bodyB64) {{
+      const bin = atob(cfg.bodyB64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      opts.body = bytes;
+    }}
+    const resp = await fetch(cfg.url, opts);
+    const buf = await resp.arrayBuffer();
+    const arr = new Uint8Array(buf);
+    let b64 = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < arr.length; i += chunk) {{
+      b64 += String.fromCharCode.apply(null, arr.subarray(i, i + chunk));
+    }}
+    const hdrs = {{}};
+    resp.headers.forEach((v, k) => {{ hdrs[k] = v; }});
+    window.chrome.webview.postMessage(JSON.stringify({{
+      reqId: cfg.reqId,
+      status: resp.status,
+      ok: resp.ok,
+      url: resp.url || cfg.url,
+      headers: hdrs,
+      bodyBase64: btoa(b64)
+    }}));
+  }} catch (e) {{
+    window.chrome.webview.postMessage(JSON.stringify({{ reqId: cfg.reqId, error: String(e && e.message || e || 'fetch error') }}));
+  }}
+}})();";
+
+            await OnUiAsync(() => wv.CoreWebView2.ExecuteScriptAsync(js)).ConfigureAwait(false);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSec));
+            using var reg = cts.Token.Register(() => tcs.TrySetCanceled());
+            var resEl = await tcs.Task.ConfigureAwait(false);
+
+            if (resEl.TryGetProperty("error", out var errEl))
+                throw new HttpRequestException(errEl.GetString() ?? "Chrome fetch failed");
+
+            int status = resEl.TryGetProperty("status", out var stEl) ? stEl.GetInt32() : 0;
+            bool ok = resEl.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+            string finalUrl = resEl.TryGetProperty("url", out var uEl) ? (uEl.GetString() ?? url) : url;
+            var outHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (resEl.TryGetProperty("headers", out var hEl) && hEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in hEl.EnumerateObject())
+                    outHeaders[prop.Name] = prop.Value.GetString() ?? "";
+            }
+            string resB64 = resEl.TryGetProperty("bodyBase64", out var bEl) ? (bEl.GetString() ?? "") : "";
+            byte[] raw = string.IsNullOrEmpty(resB64) ? Array.Empty<byte>() : Convert.FromBase64String(resB64);
+
+            var host = Uri.TryCreate(finalUrl, UriKind.Absolute, out var fu) ? fu.Host : "";
+            if (!string.IsNullOrEmpty(host))
+            {
+                try
+                {
+                    var cookieStr = await OnUiAsync(async () =>
+                    {
+                        var list = await wv.CoreWebView2.CookieManager.GetCookiesAsync(finalUrl);
+                        return string.Join("; ", list.Select(c => $"{c.Name}={c.Value}"));
+                    }).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(cookieStr))
+                    {
+                        var prev = _cfCookies.TryGetValue(host, out var pck) ? pck : null;
+                        _cfCookies[host] = MergeCookies(prev, new[] { cookieStr });
+                        SaveSpaceCookies();
+                    }
+                }
+                catch { }
+            }
+
+            string? bodyText = respType == "base64" ? null : Encoding.UTF8.GetString(raw);
+            string? bodyBase64 = respType == "base64" ? resB64 : null;
+            return (status, ok, finalUrl, outHeaders, bodyText, bodyBase64);
+        }
+        finally
+        {
+            _chromePendingHeaders.TryRemove(reqId, out _);
+            _chromePendingTcs.TryRemove(reqId, out _);
+        }
     }
 
     // --- Binary host implementation ---
@@ -1330,6 +1659,8 @@ public sealed class HostBridge : IDisposable
     {
         var url = p.TryGetProperty("url", out var uEl) ? (uEl.GetString() ?? "") : "";
         var title = p.TryGetProperty("title", out var tEl) ? (tEl.GetString() ?? "账号登录") : "账号登录";
+        var mode = p.TryGetProperty("mode", out var mEl) && mEl.ValueKind == JsonValueKind.String ? (mEl.GetString() ?? "") : "";
+        var isReader = string.Equals(mode, "reader", StringComparison.OrdinalIgnoreCase);
         var proxyUrl = p.TryGetProperty("proxyUrl", out var pEl) && pEl.ValueKind == JsonValueKind.String ? pEl.GetString() : null;
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
@@ -1343,7 +1674,7 @@ public sealed class HostBridge : IDisposable
             var darkBg = Color.FromArgb(14, 16, 21);
             var win = new Form
             {
-                Text = $"{title} · 登录同步 Cookie",
+                Text = isReader ? $"{title} · 阅读原帖" : $"{title} · 登录同步 Cookie",
                 Width = 1040,
                 Height = 740,
                 BackColor = darkBg,
@@ -1354,7 +1685,8 @@ public sealed class HostBridge : IDisposable
                 Dock = DockStyle.Top,
                 Height = 48,
                 BackColor = Color.FromArgb(22, 26, 36),
-                Padding = new Padding(14, 8, 14, 8)
+                Padding = new Padding(14, 8, 14, 8),
+                Visible = !isReader
             };
             var tip = new Label
             {
@@ -1384,6 +1716,9 @@ public sealed class HostBridge : IDisposable
             win.Controls.Add(bar);
 
             bool completed = false;
+            int lastSyncedCount = 0;
+            string lastSyncedCookie = "";
+            string lastSyncedHost = uri.Host;
             syncBtn.Click += async (_, _) =>
             {
                 try
@@ -1422,7 +1757,12 @@ public sealed class HostBridge : IDisposable
             win.FormClosed += (_, _) =>
             {
                 if (!completed)
-                    doneTcs.TrySetResult(new { ok = false, cancelled = true });
+                {
+                    if (lastSyncedCount > 0)
+                        doneTcs.TrySetResult(new { ok = true, url, host = lastSyncedHost, cookieCount = lastSyncedCount, cookieHeader = lastSyncedCookie });
+                    else
+                        doneTcs.TrySetResult(new { ok = false, cancelled = true });
+                }
             };
 
             ShowModalBrowserWindow(win);
@@ -1435,6 +1775,29 @@ public sealed class HostBridge : IDisposable
                     : $"--proxy-server={proxyUrl} --disk-cache-size=33554432 --media-cache-size=16777216";
                 var env = await CoreWebView2Environment.CreateAsync(null, loginDir, new CoreWebView2EnvironmentOptions(args));
                 await wv.EnsureCoreWebView2Async(env);
+                ConfigurePopupWebView(wv.CoreWebView2);
+                wv.CoreWebView2.NavigationCompleted += async (_, _) =>
+                {
+                    try
+                    {
+                        if (win.IsDisposed || wv.CoreWebView2 == null) return;
+                        var curUrl = wv.CoreWebView2.Source ?? url;
+                        var curUri = Uri.TryCreate(curUrl, UriKind.Absolute, out var cu) ? cu : uri;
+                        var list = await wv.CoreWebView2.CookieManager.GetCookiesAsync(curUrl);
+                        var cookieStr = string.Join("; ", list.Select(c => $"{c.Name}={c.Value}"));
+                        if (!string.IsNullOrWhiteSpace(cookieStr) && !string.IsNullOrEmpty(curUri.Host))
+                        {
+                            _cfCookies[curUri.Host] = cookieStr;
+                            if (!string.Equals(uri.Host, curUri.Host, StringComparison.OrdinalIgnoreCase))
+                                _cfCookies[uri.Host] = cookieStr;
+                            SaveSpaceCookies();
+                            lastSyncedCount = list.Count;
+                            lastSyncedCookie = cookieStr;
+                            lastSyncedHost = curUri.Host;
+                        }
+                    }
+                    catch { }
+                };
                 if (!win.IsDisposed)
                     wv.Source = uri;
             }
@@ -2405,6 +2768,7 @@ public sealed class HostBridge : IDisposable
             Directory.CreateDirectory(sessionUserData);
             var env = await CoreWebView2Environment.CreateAsync(null, sessionUserData);
             await wv.EnsureCoreWebView2Async(env);
+            ConfigurePopupWebView(wv.CoreWebView2);
             if (win.IsDisposed) return;
 
             var observerPath = Path.Combine(_paths.WwwRoot, "assets", "runtime", "web-media-observer.js");
@@ -2828,6 +3192,10 @@ public sealed class HostBridge : IDisposable
         foreach (var w in _browserSessions.Values)
         {
             try { w.Close(); } catch { }
+        }
+        foreach (var cw in _chromeWorkers.Values)
+        {
+            try { cw.Dispose(); } catch { }
         }
         _http.Dispose();
         _downloadHttp.Dispose();

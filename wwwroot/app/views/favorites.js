@@ -199,17 +199,30 @@ function getTimeBucket(ts) {
   return '更早';
 }
 
+function isHistorySourceUsable(sid) {
+  if (!sid) return false;
+  if (['tmdb', 'zhuixin', 'builtin_podcasts', 'builtin_radio'].includes(sid)) return true;
+  const jsHit = (state.sources.js || []).find(s => s.id === sid);
+  if (jsHit) return jsHit.enabled !== false;
+  const vodHit = (state.sources.vod || []).find(s => s.id === sid);
+  if (vodHit) return vodHit.enabled !== false;
+  const liveHit = (state.sources.live || []).find(s => s.id === sid);
+  if (liveHit) return liveHit.enabled !== false;
+  return false;
+}
+
 function openHistoryItemDirect(item) {
   const lines = Array.isArray(item.lines) ? item.lines : [];
   const lineIndex = Math.max(0, Math.min(Number(item.lineIndex || 0), Math.max(0, lines.length - 1)));
   const episodes = lines[lineIndex]?.episodes || [];
-  if (episodes.length === 0) {
+  const targetSid = item.playSourceId || item.sourceId;
+  if (episodes.length === 0 || !isHistorySourceUsable(targetSid)) {
     pushRoute({ name: 'detail', params: { item } });
     return;
   }
   const epIndex = Math.max(0, Math.min(Number(item.episodeIndex || 0), episodes.length - 1));
   const targetEp = episodes[epIndex];
-  const playItem = { ...item, sourceId: item.playSourceId || item.sourceId, isLive: Boolean(item.isLive || targetEp?.isLive) };
+  const playItem = { ...item, sourceId: targetSid, playSourceId: targetSid, isLive: Boolean(item.isLive || targetEp?.isLive) };
   if (targetEp?.isAudio || item.isAudio) {
     pushRoute({ name: 'audio', params: { item: playItem, episodes, episodeIndex: epIndex, forceStart: true } });
     return;
@@ -219,7 +232,7 @@ function openHistoryItemDirect(item) {
   const resumePositionSec = (!playItem.isLive && pos > 3 && !(dur > 60 && pos >= dur - 15)) ? pos : 0;
   pushRoute({
     name: 'player',
-    params: { item: playItem, lines, lineIndex, episodes, episodeIndex: epIndex, resumePositionSec }
+    params: { item: playItem, lines, lineIndex, episodes, episodeIndex: epIndex, resumePositionSec, fromHistory: true }
   });
 }
 

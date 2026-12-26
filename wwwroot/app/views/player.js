@@ -2,7 +2,7 @@ import { state, notify, pushHistory, saveSettings, popRoute, clearRoutes, normal
 import { callHost, onHostEvent, showToast } from '../core/bridge.js';
 import { findSourceById, resolveJsSourcePlay, loadJsSourceDetail, loadJsSourceProgrammes, buildMediaProxyUrl, registerMemoryHls, updateMemoryHls, invokeMediaPlaylist, invokeJsSource, createSourceHlsLoader, searchJsSource, parseVodResponse } from '../core/source-runtime.js';
 import { groupProgrammesByDate, getReminders, toggleReminder, loadXmltvProgrammes, testLineLatency } from '../core/m3u.js';
-import { searchDandanEpisodes, fetchDandanComments, getSavedDanmakuMatch, saveDanmakuMatch } from '../core/danmaku.js';
+import { searchDandanEpisodes, fetchDandanComments, fetchNativeDanmaku, getSavedDanmakuMatch, saveDanmakuMatch } from '../core/danmaku.js';
 import { scoreMatchCandidate } from '../core/matcher.js';
 import { logDiag, formatSourceError } from '../core/diagnostics.js';
 import { escapeHtml } from '../components/poster-card.js';
@@ -23,6 +23,8 @@ let activePlayerCleanup = null;
 let activePlayerParams = null;
 
 export function disposeActivePlayer() {
+  document.getElementById('dm-pick-panel')?.remove();
+  callHost('mpv.danmakuClear', {}).catch(() => {});
   if (activePlayerCleanup) {
     const fn = activePlayerCleanup;
     activePlayerCleanup = null;
@@ -67,6 +69,10 @@ export function renderPlayer(root, params) {
   let liveManifestTimer = null;
   let danmakuList = [];
   let danmakuCursor = 0;
+  let lastDanmakuEmitSec = -1;
+  let danmakuLoadSeq = 0;
+  let currentNativeDanmaku = null;
+  const getActiveSource = () => getActiveSource();
   let epgGroups = [];
   let epgExpanded = new Set();
   let catchupRange = null;
@@ -216,6 +222,9 @@ export function renderPlayer(root, params) {
     if (!item.isLive && curPos <= 0) return;
     pushHistory({
       ...item,
+      sourceId: item.sourceId,
+      playSourceId: item.sourceId,
+      lines,
       episodeIndex: epIndex,
       lineIndex,
       episodeTitle: episodes[epIndex]?.title || '',
@@ -272,11 +281,15 @@ export function renderPlayer(root, params) {
         disposeActivePlayer();
         popRoute();
       });
-      ov.querySelector('#pl-err-retry')?.addEventListener('click', () => {
+      ov.querySelector('#pl-err-retry')?.addEventListener('click', async () => {
         resolvedStreams = [];
         streamIndex = 0;
         prefetchedPlayMap.clear();
-        loadCurrentStream(false);
+        if (!item.isLive) {
+          setStatusOverlay('loading', '正在刷新剧集信息并重试...');
+          await refreshCurrentSourceDetailAndMatchEp();
+        }
+        loadCurrentStream(false, { detailRefreshed: true });
       });
       ov.querySelector('#pl-err-next-stream')?.addEventListener('click', () => {
         streamIndex = (streamIndex + 1) % resolvedStreams.length;
@@ -290,7 +303,7 @@ export function renderPlayer(root, params) {
         if ((!targetLine?.episodes || targetLine.episodes.length === 0) && targetLine?.id && item.sourceId) {
           setStatusOverlay('loading', `正在加载「${targetLine.name || '下一线路'}」...`);
           try {
-            const src = findSourceById(item.sourceId);
+            const src = getActiveSource();
             if (src) {
               const d = await loadJsSourceDetail(src, { ...item, lineId: targetLine.id });
               const loaded = d?.lines?.find(l => l.id === targetLine.id) || d?.lines?.[0];
@@ -902,7 +915,7 @@ export function renderPlayer(root, params) {
             updateDrawer(false);
             (async () => {
               try {
-                const src = findSourceById(item.sourceId);
+                const src = getActiveSource();
                 if (src) {
                   const detail = await loadJsSourceDetail(src, ch);
                   if (disposed || myChSeq !== playSeq) return;
@@ -1466,8 +1479,11 @@ export function renderPlayer(root, params) {
       if (!danmakuOn) {
         const layer = root.querySelector('#danmaku-layer');
         if (layer) layer.innerHTML = '';
+        if (engine === 'mpv') callHost('mpv.danmakuClear', {}).catch(() => {});
       } else if (danmakuList.length === 0) {
         loadDanmaku(item.title, episodes[epIndex]?.title || '');
+      } else {
+        lastDanmakuEmitSec = -1;
       }
       syncMpvOverlay();
     });
@@ -1641,7 +1657,7 @@ export function renderPlayer(root, params) {
       showToast(`正在测速 ${lines.length} 条线路...`);
       lines.forEach((_, idx) => lineStatusMap.set(idx, { status: 'testing' }));
       updateDrawer(true);
-      const srcObj = findSourceById(item.sourceId);
+      const srcObj = getActiveSource();
       const results = await Promise.all(lines.map(async (l, idx) => {
         const ep = l.episodes?.[Math.min(epIndex, Math.max(0, (l.episodes?.length || 1) - 1))] || l.episodes?.[0];
         if (!ep) {
@@ -2078,6 +2094,55 @@ export function renderPlayer(root, params) {
     }
   }
 
+  async function refreshCurrentSourceDetailAndMatchEp() {
+    if (item.isLive) return false;
+    const src = getActiveSource();
+    if (!src) return false;
+    try {
+      const oldLine = lines[lineIndex];
+      const oldEpTitle = String(episodes[epIndex]?.title || '').trim();
+      const d = await Promise.race([
+        loadJsSourceDetail(src, item),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('刷新详情超时')), 10000))
+      ]);
+      if (isStale() || !d?.lines?.length) return false;
+
+      let nextLines = d.lines;
+      let nextLineIdx = nextLines.findIndex(l =>
+        (oldLine?.id && l.id === oldLine.id) || (oldLine?.name && l.name === oldLine.name)
+      );
+      if (nextLineIdx < 0) nextLineIdx = Math.max(0, Math.min(lineIndex, nextLines.length - 1));
+
+      if ((!nextLines[nextLineIdx]?.episodes || nextLines[nextLineIdx].episodes.length === 0) && nextLines[nextLineIdx]?.id) {
+        try {
+          const ld = await Promise.race([
+            loadJsSourceDetail(src, { ...item, lineId: nextLines[nextLineIdx].id }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('刷新线路超时')), 8000))
+          ]);
+          const loadedLine = ld?.lines?.find(l => l.id === nextLines[nextLineIdx].id) || ld?.lines?.[0];
+          if (loadedLine?.episodes?.length) {
+            nextLines[nextLineIdx] = { ...nextLines[nextLineIdx], episodes: loadedLine.episodes };
+          }
+        } catch { }
+      }
+
+      const nextEps = nextLines[nextLineIdx]?.episodes || [];
+      if (nextEps.length === 0) return false;
+
+      let nextEpIdx = oldEpTitle ? nextEps.findIndex(e => String(e.title || '').trim() === oldEpTitle) : -1;
+      if (nextEpIdx < 0) nextEpIdx = Math.max(0, Math.min(epIndex, nextEps.length - 1));
+
+      lines = nextLines;
+      lineIndex = nextLineIdx;
+      episodes = nextEps;
+      epIndex = nextEpIdx;
+      item.lines = nextLines;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function loadCurrentStream(autoRetry = true, opts = {}) {
     const mySeq = ++playSeq;
     const isStale = () => disposed || mySeq !== playSeq || state.route?.name !== 'player';
@@ -2087,6 +2152,7 @@ export function renderPlayer(root, params) {
     nextPromptDismissed = false;
     movieEndedPromptActive = false;
     movieEndedDismissed = false;
+    currentNativeDanmaku = null;
     cleanup(true);
     const video = root.querySelector('#video-el');
     if (!video || isStale()) return;
@@ -2130,7 +2196,7 @@ export function renderPlayer(root, params) {
 
     let rawUrl = ep.url || '';
     let headers = ep.headers || {};
-    const srcForPrefetch = (!rawUrl && ep.link) ? findSourceById(item.sourceId) : null;
+    const srcForPrefetch = (!rawUrl && ep.link) ? getActiveSource() : null;
     const pfEntry = (srcForPrefetch && !catchupRange) ? prefetchedPlayMap.get(`${srcForPrefetch.id}:${ep.link}`) : null;
     const hasWarmStream = Boolean(rawUrl || (pfEntry && pfEntry.expiresAt > Date.now() && pfEntry.streams?.length > 0));
     const seamlessCut = Boolean(opts.seamless && hasWarmStream && engine !== 'web');
@@ -2149,7 +2215,7 @@ export function renderPlayer(root, params) {
     if ((!rawUrl || catchupRange) && ep.link) {
       let slowHintTimer = null;
       try {
-        const src = findSourceById(item.sourceId);
+        const src = getActiveSource();
         if (src) {
           const prevEmpty = resolvedStreams.length === 0;
           const pfKey = `${src.id}:${ep.link}`;
@@ -2179,11 +2245,22 @@ export function renderPlayer(root, params) {
         clearTimeout(slowHintTimer);
         if (isStale()) return;
         const msg = formatSourceError(e);
+        if (!opts.detailRefreshed && !item.isLive && /媒体地址|超时|timeout|403|404|失效|过期|未获取到|空/i.test(msg)) {
+          setStatusOverlay('loading', '播放地址已过期，正在刷新剧集信息...');
+          const refreshed = await refreshCurrentSourceDetailAndMatchEp();
+          if (isStale()) return;
+          if (refreshed) {
+            resolvedStreams = [];
+            streamIndex = 0;
+            prefetchedPlayMap.clear();
+            return loadCurrentStream(false, { ...opts, detailRefreshed: true });
+          }
+        }
         if (autoRetry && /超时|timeout/i.test(msg)) {
           resolvedStreams = [];
           setStatusOverlay('loading', '首次连接较慢，正在自动重试...');
           await new Promise(r => setTimeout(r, 400));
-          if (!isStale()) return loadCurrentStream(false);
+          if (!isStale()) return loadCurrentStream(false, opts);
           return;
         }
         logDiag('error', 'play', msg);
@@ -2194,6 +2271,7 @@ export function renderPlayer(root, params) {
 
     if (resolvedStreams.length > 0) {
       const pick = resolvedStreams[streamIndex] || resolvedStreams[0];
+      currentNativeDanmaku = pick?.danmaku || resolvedStreams.find(s => s?.danmaku)?.danmaku || null;
       rawUrl = pick.url || '';
       headers = pick.headers || {};
       manifest = pick.manifest || '';
@@ -2204,7 +2282,7 @@ export function renderPlayer(root, params) {
       cencMp4Meta = pick.cenc || null;
       if (pick.processor?.playlist) {
         try {
-          const src = findSourceById(item.sourceId);
+          const src = getActiveSource();
           if (src) {
             const plRes = await invokeMediaPlaylist(src, { context: pick.processor.context || {} });
             if (plRes?.manifest) {
@@ -2227,7 +2305,7 @@ export function renderPlayer(root, params) {
       if (item.isLive && !catchupRange && activeProcessor?.playlist) {
         try {
           const memId = new URL(playUrl).searchParams.get('id');
-          const src = findSourceById(item.sourceId);
+          const src = getActiveSource();
           if (memId && src) {
             let refreshing = false;
             let manifestFailCount = 0;
@@ -2290,6 +2368,26 @@ export function renderPlayer(root, params) {
     }
 
     if (!playUrl) {
+      if (!opts.detailRefreshed && !item.isLive) {
+        setStatusOverlay('loading', '播放地址已过期，正在刷新剧集信息...');
+        const refreshed = await refreshCurrentSourceDetailAndMatchEp();
+        if (isStale()) return;
+        if (refreshed) {
+          resolvedStreams = [];
+          streamIndex = 0;
+          prefetchedPlayMap.clear();
+          return loadCurrentStream(false, { ...opts, detailRefreshed: true });
+        }
+      }
+      if (autoRetry) {
+        resolvedStreams = [];
+        streamIndex = 0;
+        prefetchedPlayMap.clear();
+        setStatusOverlay('loading', '首次解析未就绪，正在自动重试...');
+        await new Promise(r => setTimeout(r, 400));
+        if (!isStale()) return loadCurrentStream(false, { ...opts, detailRefreshed: true });
+        return;
+      }
       setStatusOverlay('error', '未获取到可播放地址，请尝试切换线路或跨源换源');
       return;
     }
@@ -2357,7 +2455,7 @@ export function renderPlayer(root, params) {
         applyMpvAspect(aspectMode);
         await ensureHardwareStatus();
         if (state.settings.autoEnhanceByCategory) {
-          const srcObj = findSourceById(item.sourceId);
+          const srcObj = getActiveSource();
           const hint = `${srcObj?.category || ''} ${srcObj?.name || ''} ${item.type || ''}`.toLowerCase();
           if (item.isLive) {
             await saveSettings({ enhancePreset: 'raw', enhanceDeband: true }, true);
@@ -2453,7 +2551,7 @@ export function renderPlayer(root, params) {
             if (trackPollTicks === 1 || trackPollTicks === 3 || trackPollTicks % 20 === 0) {
               try { mpvTracksCache = (await callHost('mpv.getTracks')) || { audio: [], sub: [] }; } catch { }
             }
-            if (danmakuOn) emitDanmakuAt(mpvState.timePos, root.querySelector('#danmaku-layer'));
+            if (danmakuOn && !mpvState.paused) emitDanmakuAt(mpvState.timePos, root.querySelector('#danmaku-layer'));
             if (mpvState.duration > 0 || mpvState.timePos > 1) {
               if (rollbackWatchdogTimer) {
                 clearTimeout(rollbackWatchdogTimer);
@@ -2493,7 +2591,7 @@ export function renderPlayer(root, params) {
             const prefetchDelay = (mpvState.duration > 0 && mpvState.duration <= 600) ? 3 : 15;
             if (!item.isLive && !isMovieContent(mpvState.duration) && mpvState.timePos > prefetchDelay && epIndex + 1 < episodes.length) {
               const nextEp = episodes[epIndex + 1];
-              const srcObj = findSourceById(item.sourceId);
+              const srcObj = getActiveSource();
               if (srcObj && nextEp?.link && !nextEp.url) {
                 const pfKey = `${srcObj.id}:${nextEp.link}`;
                 const existingPf = prefetchedPlayMap.get(pfKey);
@@ -2524,7 +2622,7 @@ export function renderPlayer(root, params) {
     if (isHls && window.Hls && window.Hls.isSupported()) {
       const hlsCfg = {};
       if (activeProcessor && (activeProcessor.request || activeProcessor.response)) {
-        const srcObj = findSourceById(item.sourceId);
+        const srcObj = getActiveSource();
         if (srcObj) {
           hlsCfg.loader = createSourceHlsLoader(srcObj, activeProcessor, headers);
         }
@@ -2565,7 +2663,7 @@ export function renderPlayer(root, params) {
 
   async function loadLiveEpg(ep) {
     try {
-      const src = findSourceById(item.sourceId);
+      const src = getActiveSource();
       const epPrefix = ep?.link && ep.link.startsWith('mht:episode:') ? 'mht:episode:' : '';
       let cacheKey = `epg:${item.sourceId || ''}:${item.epgId || item.title || ''}`;
       let identity = null;
@@ -2593,15 +2691,19 @@ export function renderPlayer(root, params) {
   }
 
   async function loadDanmaku(title, epTitle) {
+    const seq = ++danmakuLoadSeq;
     danmakuList = [];
     danmakuCursor = 0;
+    lastDanmakuEmitSec = -1;
+    if (engine === 'mpv') callHost('mpv.danmakuClear', {}).catch(() => {});
     const workKey = `${showKey}:${epIndex}`;
     try {
-      const src = findSourceById(item.sourceId);
+      const src = getActiveSource();
       if (src?.code && /__wbHongguoDanmakuPage/.test(src.code)) {
         try {
           const ep = episodes[epIndex] || {};
           const res = await invokeJsSource(src, '__wbHongguoDanmakuPage', [{ id: ep.id || item.id, page: 1 }]);
+          if (seq !== danmakuLoadSeq) return;
           const comments = res?.comments || res?.items || [];
           if (Array.isArray(comments) && comments.length > 0) {
             danmakuList = comments.map(c => ({
@@ -2609,20 +2711,38 @@ export function renderPlayer(root, params) {
               color: c.color || '#ffffff',
               text: String(c.text || c.content || '')
             })).filter(x => x.text).sort((a, b) => a.time - b.time);
+            if (engine === 'mpv') callHost('mpv.osd', { text: `已加载 ${danmakuList.length} 条弹幕` }).catch(() => {});
+            return;
+          }
+        } catch { }
+      }
+      if (currentNativeDanmaku) {
+        try {
+          const nativeList = await fetchNativeDanmaku(currentNativeDanmaku);
+          if (seq !== danmakuLoadSeq) return;
+          if (nativeList.length > 0) {
+            danmakuList = nativeList;
+            if (engine === 'mpv') callHost('mpv.osd', { text: `已加载 ${danmakuList.length} 条原站弹幕` }).catch(() => {});
             return;
           }
         } catch { }
       }
       let match = getSavedDanmakuMatch(workKey);
-      if (!match && state.settings.danmakuApi) {
+      if (!match) {
         const candidates = await searchDandanEpisodes(title, epTitle);
+        if (seq !== danmakuLoadSeq) return;
         if (candidates.length > 0) {
           match = candidates[0];
           saveDanmakuMatch(workKey, match);
         }
       }
       if (match?.episodeId) {
-        danmakuList = await fetchDandanComments(match.episodeId);
+        const loaded = await fetchDandanComments(match.episodeId);
+        if (seq !== danmakuLoadSeq) return;
+        danmakuList = loaded;
+        if (danmakuList.length > 0 && engine === 'mpv') {
+          callHost('mpv.osd', { text: `已加载 ${danmakuList.length} 条弹幕` }).catch(() => {});
+        }
       }
     } catch (e) {
       logDiag('warn', 'danmaku', e.message);
@@ -2630,13 +2750,49 @@ export function renderPlayer(root, params) {
   }
 
   function emitDanmakuAt(sec, layer) {
-    if (!layer || danmakuList.length === 0) return;
+    if ((engine !== 'mpv' && !layer) || danmakuList.length === 0) return;
     const adjSec = sec + Number(state.settings.danmakuOffsetSec || 0);
-    const maxLanes = Number(state.settings.danmakuDensity || 6);
-    const durSec = 7.5 / Number(state.settings.danmakuSpeed || 1.0);
+
+    // 拖动进度条或大幅跳转时，重定位弹幕游标
+    if (lastDanmakuEmitSec < 0 || adjSec < lastDanmakuEmitSec - 1.5 || adjSec > lastDanmakuEmitSec + 5) {
+      if (engine === 'mpv' && lastDanmakuEmitSec >= 0) {
+        callHost('mpv.danmakuClear', {}).catch(() => {});
+      }
+      let lo = 0, hi = danmakuList.length;
+      const targetTime = adjSec - 0.5;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (danmakuList[mid].time < targetTime) lo = mid + 1;
+        else hi = mid;
+      }
+      danmakuCursor = lo;
+    }
+    lastDanmakuEmitSec = adjSec;
+
+    const batch = [];
     while (danmakuCursor < danmakuList.length && danmakuList[danmakuCursor].time <= adjSec) {
       const dm = danmakuList[danmakuCursor++];
-      if (adjSec - dm.time > 2) continue;
+      if (adjSec - dm.time > 2.2) continue;
+      batch.push(dm);
+      if (batch.length >= 20) break;
+    }
+    if (batch.length === 0) return;
+
+    const maxLanes = Number(state.settings.danmakuDensity || 8);
+    if (engine === 'mpv') {
+      callHost('mpv.danmakuEmit', {
+        items: batch.map(d => ({ text: d.text, color: d.color })),
+        fontSize: Number(state.settings.danmakuFontSize || 22),
+        opacity: Number(state.settings.danmakuOpacity || 85) / 100,
+        areaPct: Number(state.settings.danmakuArea || 50),
+        speed: Number(state.settings.danmakuSpeed || 1.0),
+        maxLanes
+      }).catch(() => {});
+      return;
+    }
+
+    const durSec = 7.5 / Number(state.settings.danmakuSpeed || 1.0);
+    for (const dm of batch) {
       const span = document.createElement('span');
       span.textContent = dm.text;
       const lane = Math.floor(Math.random() * maxLanes);
@@ -2650,25 +2806,25 @@ export function renderPlayer(root, params) {
   function openDanmakuPickerModal() {
     const modalRoot = document.getElementById('modal-root');
     if (!modalRoot) return;
-    setMpvModalGuard(true);
+    // 轻量右侧悬浮面板，不隐藏底下的视频画面，也不铺全屏黑遮罩
     const ep = episodes[epIndex] || {};
     let q = item.title || '';
 
     const runSearch = async (kw) => {
       const listEl = modalRoot.querySelector('#dm-pick-list');
       if (!listEl) return;
-      listEl.innerHTML = `<div style="padding:20px 0;text-align:center;color:var(--text-secondary);">正在搜索弹幕作品...</div>`;
+      listEl.innerHTML = `<div style="padding:18px 0;text-align:center;color:var(--text-secondary);font-size:12.5px;">正在搜索弹幕作品...</div>`;
       try {
         const hits = await searchDandanEpisodes(kw, ep.title || '');
         if (!hits || hits.length === 0) {
-          listEl.innerHTML = `<div style="padding:20px 0;text-align:center;color:var(--text-secondary);">未搜到相关弹幕，可检查设置中的弹幕库地址</div>`;
+          listEl.innerHTML = `<div style="padding:18px 0;text-align:center;color:var(--text-secondary);font-size:12.5px;">未搜到相关弹幕，可尝试精简关键词或在设置中配置自定义弹幕库</div>`;
           return;
         }
         listEl.innerHTML = `<div class="grouped-card">${hits.slice(0, 20).map((h, i) => `
-          <div class="grouped-row" data-dm-hit="${i}">
+          <div class="grouped-row" data-dm-hit="${i}" style="padding:9px 12px;">
             <div class="row-main">
-              <div class="row-title">${escapeHtml(h.animeTitle || kw)}</div>
-              <div class="row-sub">${escapeHtml(h.episodeTitle || `Episode ${h.episodeId}`)}</div>
+              <div class="row-title" style="font-size:13px;">${escapeHtml(h.animeTitle || kw)}</div>
+              <div class="row-sub" style="font-size:11.5px;">${escapeHtml(h.episodeTitle || `Episode ${h.episodeId}`)}</div>
             </div>
           </div>
         `).join('')}</div>`;
@@ -2677,39 +2833,35 @@ export function renderPlayer(root, params) {
           if (!picked) return;
           saveDanmakuMatch(`${showKey}:${epIndex}`, picked);
           modalRoot.innerHTML = '';
-          setMpvModalGuard(false);
           danmakuList = await fetchDandanComments(picked.episodeId).catch(() => []);
           danmakuCursor = 0;
+          lastDanmakuEmitSec = -1;
+          if (engine === 'mpv') callHost('mpv.danmakuClear', {}).catch(() => {});
           danmakuOn = true;
           showToast(`已匹配弹幕（${danmakuList.length} 条）`);
         }));
       } catch (e) {
-        listEl.innerHTML = `<div style="padding:20px 0;text-align:center;color:var(--accent-danger);">搜索失败：${escapeHtml(e.message)}</div>`;
+        listEl.innerHTML = `<div style="padding:18px 0;text-align:center;color:var(--accent-danger);font-size:12.5px;">搜索失败：${escapeHtml(e.message)}</div>`;
       }
     };
 
     modalRoot.innerHTML = `
-      <div class="modal-backdrop" id="dm-pick-bd">
-        <div class="sheet-card">
-          <div class="sheet-handle"></div>
-          <div class="sheet-head">
-            <div class="sheet-head-spacer"></div>
-            <div class="sheet-title">搜索弹幕分集</div>
-            <button class="sheet-done-btn" id="dm-pick-cls">完成</button>
-          </div>
-          <div class="sheet-body">
-            <form id="dm-pick-form" style="display:flex;gap:8px;margin-bottom:12px;">
-              <input id="dm-pick-inp" class="search-pill-box" style="flex:1;color:var(--text-primary);" value="${escapeHtml(q)}" placeholder="输入作品名" />
-              <button type="submit" class="btn-primary-pill" style="flex:0 0 auto;height:44px;padding:0 18px;">搜索</button>
-            </form>
-            <div id="dm-pick-list"></div>
-          </div>
+      <div id="dm-pick-panel" style="position:fixed;top:64px;right:18px;bottom:84px;width:340px;max-width:calc(100vw - 36px);z-index:1500;display:flex;flex-direction:column;border-radius:16px;background:rgba(18,21,30,0.92);border:1px solid rgba(255,255,255,0.14);box-shadow:0 16px 48px rgba(0,0,0,0.55);backdrop-filter:blur(18px);overflow:hidden;">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid rgba(255,255,255,0.08);">
+          <div style="font-size:14px;font-weight:700;color:#fff;">搜索弹幕分集</div>
+          <button type="button" id="dm-pick-cls" style="background:rgba(255,255,255,0.1);border:none;color:#e2e8f0;border-radius:8px;padding:4px 10px;font-size:12px;cursor:pointer;">关闭</button>
+        </div>
+        <div style="padding:12px;display:flex;flex-direction:column;gap:10px;flex:1;min-height:0;overflow:hidden;">
+          <form id="dm-pick-form" style="display:flex;gap:8px;flex:0 0 auto;">
+            <input id="dm-pick-inp" class="search-pill-box" style="flex:1;height:36px;color:var(--text-primary);font-size:12.5px;" value="${escapeHtml(q)}" placeholder="输入作品名" />
+            <button type="submit" class="btn-primary-pill" style="flex:0 0 auto;height:36px;padding:0 14px;font-size:12.5px;">搜索</button>
+          </form>
+          <div id="dm-pick-list" style="flex:1;overflow-y:auto;padding-right:2px;"></div>
         </div>
       </div>
     `;
-    const closeDm = () => { modalRoot.innerHTML = ''; setMpvModalGuard(false); };
+    const closeDm = () => { modalRoot.innerHTML = ''; };
     modalRoot.querySelector('#dm-pick-cls')?.addEventListener('click', closeDm);
-    modalRoot.querySelector('#dm-pick-bd')?.addEventListener('click', (e) => { if (e.target.id === 'dm-pick-bd') closeDm(); });
     modalRoot.querySelector('#dm-pick-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
       const v = modalRoot.querySelector('#dm-pick-inp')?.value.trim();
@@ -3176,7 +3328,7 @@ export function renderPlayer(root, params) {
       const exactSec = getEffectivePlaySec();
       if (isSwitchStale()) return;
 
-      Object.assign(item, nextItemPatch);
+      Object.assign(item, nextItemPatch, { playSourceId: nextItemPatch.sourceId || item.sourceId, lines: newLines });
       lines = newLines;
       lineIndex = targetLineIdx;
       episodes = lines[lineIndex].episodes;
@@ -3789,7 +3941,7 @@ export function renderPlayer(root, params) {
     let targetEpisodes = lines[nextLine]?.episodes || [];
     if (targetEpisodes.length === 0 && lines[nextLine]?.id && item.sourceId) {
       try {
-        const srcObj = findSourceById(item.sourceId);
+        const srcObj = getActiveSource();
         if (srcObj) {
           const d = await Promise.race([
             loadJsSourceDetail(srcObj, { ...item, lineId: lines[nextLine].id }),
@@ -3819,7 +3971,7 @@ export function renderPlayer(root, params) {
     let preStreamIdx = 0;
 
     try {
-      const srcObj = findSourceById(item.sourceId);
+      const srcObj = getActiveSource();
       if (!targetEp.url && targetEp.link && srcObj) {
         preStreams = await Promise.race([
           resolveJsSourcePlay(srcObj, targetEp, {}),

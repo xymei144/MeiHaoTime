@@ -1,6 +1,7 @@
 import { state, saveSettings, notify, getSourceSortPref, setSourceSortPref, togglePinSource, isSourcePinned, isSourceAbnormal, sortSourcesList } from '../core/state.js';
-import { getAllHomeSources } from '../core/source-runtime.js';
-import { showToast, showConfirmDialog } from '../core/bridge.js';
+import { getAllHomeSources, extractSourceBaseUrl, resolveSourceBaseUrlAsync } from '../core/source-runtime.js';
+import { invalidateDiscoverCache } from './discover.js';
+import { callHost, showToast, showConfirmDialog } from '../core/bridge.js';
 import { escapeHtml, escapeAttr } from '../components/poster-card.js';
 
 function showFloatingMenu(x, y, items) {
@@ -94,6 +95,15 @@ if (typeof window !== 'undefined' && !window.__mhtSrcIconErr) {
     img.style.display = 'none';
     const fb = img.nextElementSibling;
     if (fb) fb.style.display = 'grid';
+  };
+}
+if (typeof window !== 'undefined' && !window.__mhtSrcIconLoad) {
+  window.__mhtSrcIconLoad = (img, url) => {
+    if (!img) return;
+    const u = String(url || '');
+    if ((u.includes('s2/favicons') || u.includes('favicon')) && img.naturalWidth <= 16 && img.naturalHeight <= 16) {
+      window.__mhtSrcIconErr?.(img, url);
+    }
   };
 }
 
@@ -211,7 +221,7 @@ export function renderSourceIconHtml(item, size = 34) {
     if (!failedSourceIconUrls.has(cachedSrc)) {
       return `
         <span style="position:relative;width:${size}px;height:${size}px;border-radius:${r}px;overflow:hidden;display:inline-grid;place-items:center;flex:0 0 auto;">
-          <img src="${escapeAttr(cachedSrc)}" data-src="${escapeAttr(cachedSrc)}" decoding="async" referrerpolicy="no-referrer" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="window.__mhtSrcIconErr && window.__mhtSrcIconErr(this, this.dataset.src)" />
+          <img src="${escapeAttr(cachedSrc)}" data-src="${escapeAttr(cachedSrc)}" decoding="async" referrerpolicy="no-referrer" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" onload="window.__mhtSrcIconLoad && window.__mhtSrcIconLoad(this, this.dataset.src)" onerror="window.__mhtSrcIconErr && window.__mhtSrcIconErr(this, this.dataset.src)" />
           <span style="display:none;width:100%;height:100%;place-items:center;">${renderFallbackVideoIcon(size, item?.name || '')}</span>
         </span>
       `;
@@ -274,6 +284,34 @@ export function openSourceSheet() {
       label: '+ 新建分类并移入...',
       onClick: () => openFolderManagerModal('__new__', sourceItem.id)
     });
+    if (sourceItem?.group === 'JS') {
+      items.push({
+        label: '安全校验 / 登录（同步 Cookie）',
+        onClick: async () => {
+          const loginUrl = await resolveSourceBaseUrlAsync(sourceItem.data);
+          if (!loginUrl) {
+            showToast('未解析到该内容源站点地址');
+            return;
+          }
+          const res = await callHost('browser.loginWeb', {
+            url: loginUrl,
+            title: sourceItem?.name || '安全校验 / 登录',
+            proxyUrl: state.settings.httpProxy || undefined
+          });
+          if (res?.ok) {
+            try {
+              for (let i = localStorage.length - 1; i >= 0; i--) {
+                const k = localStorage.key(i);
+                if (k && k.startsWith(`mht_ss_${sourceItem.id}_sess_`)) localStorage.removeItem(k);
+              }
+            } catch { }
+            showToast(`已完成校验并同步 ${res.cookieCount || 0} 条 Cookie`);
+            invalidateDiscoverCache(sourceItem.id);
+            notify();
+          }
+        }
+      });
+    }
     showFloatingMenu(x, y, items);
   };
 

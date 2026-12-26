@@ -250,6 +250,17 @@
             return JSON.stringify(formatOut(res, params.outputEncoding || params.encoding || 'hex'));
           }
           if (method === 'crypto.aes') {
+            if (String(params.mode || '').toUpperCase() === 'GCM') {
+              const xhr = new XMLHttpRequest();
+              xhr.open('POST', '/native-sync', false);
+              xhr.setRequestHeader('Content-Type', 'application/json');
+              xhr.send(JSON.stringify({ method: 'crypto.aesGcm', params }));
+              if (xhr.status >= 200 && xhr.status < 300) {
+                const parsed = JSON.parse(xhr.responseText);
+                return JSON.stringify(parsed.result);
+              }
+              throw new Error('crypto.aesGcm failed: HTTP ' + xhr.status);
+            }
             const key = parseEnc(params.key, params.keyEncoding || 'utf8');
             const iv = params.iv ? parseEnc(params.iv, params.ivEncoding || 'utf8') : C.lib.WordArray.create(new Uint8Array(16));
             const modeMap = { CBC: C.mode.CBC, ECB: C.mode.ECB, CTR: C.mode.CTR, CFB: C.mode.CFB, OFB: C.mode.OFB };

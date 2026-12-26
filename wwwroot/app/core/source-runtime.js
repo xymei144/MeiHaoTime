@@ -4,7 +4,28 @@ import { tmdbFetch } from './tmdb.js';
 import { logDiag, formatSourceError } from './diagnostics.js';
 
 const sandboxes = new Map(); // sourceId -> { iframe, readyPromise, meta, isNativeSource, pendingInvokes }
+const resolvedBaseUrlCache = new Map(); // sourceId -> origin
 let invokeSeq = 1;
+
+function extractBaseUrlFromPlainText(text) {
+  if (!text || typeof text !== 'string') return '';
+  const candidates = [];
+  const m1 = text.match(/(?:baseUrl|BASE_URL|HOST|host|siteUrl|DDYS_SITE|JUZI_SITE|MRDS_SITE|BADNEWS_SITE|origin)\s*[:=]\s*['"`](https?:\/\/[^'"`\s$]+)['"`]/);
+  if (m1?.[1]) candidates.push(m1[1]);
+  const mHost = text.match(/(?:_HOST|SITE_HOST|DEFAULT_HOST)\s*[:=]\s*['"`]([a-z0-9.-]+\.[a-z]{2,}(?::\d+)?)['"`]/i);
+  if (mHost?.[1]) candidates.push(`https://${mHost[1]}`);
+  for (const m of text.matchAll(/['"`](https?:\/\/[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?(?:\/[^'"`\s$]*)?)['"`]/gi)) {
+    const u = m[1];
+    if (!/github|raw\.githubusercontent|jsdelivr|unpkg|tmdb\.org|themoviedb|dandanplay|bing\.com|google|apple|w3\.org|chaitin\.cn/i.test(u)) {
+      candidates.push(u);
+      break;
+    }
+  }
+  for (const raw of candidates) {
+    try { return new URL(raw).origin; } catch { }
+  }
+  return '';
+}
 
 export function resolveImageMeta(ref) {
   if (!ref) return { url: '', fallbacks: [] };
@@ -99,6 +120,11 @@ export async function ensureJsSandbox(source) {
     if (/[\u0000-\u0008\u000E-\u001F\uFFFD]/.test(t) || /^[A-Z0-9]{4,12}\.[A-Za-z0-9+/_=-]{40,}$/.test(t)) {
       throw new Error('当前内容源版本过旧或格式不兼容，请导入新版 .mht 源');
     }
+  }
+  const detectedOrigin = extractBaseUrlFromPlainText(code);
+  if (detectedOrigin) {
+    if (source.id) resolvedBaseUrlCache.set(source.id, detectedOrigin);
+    source._resolvedBaseUrl = detectedOrigin;
   }
 
   const iframe = document.createElement('iframe');
@@ -235,7 +261,7 @@ async function handleSandboxHostCall(method, params, sourceId) {
     const u = String(params?.url || '');
     if (!/^https?:\/\//i.test(u)) return null;
     if (params?.steps || params?.success || params?.failure || params?.navigationOrigins) {
-      const payload = entry?.allowBrowserSession ? { ...params, interactive: params.interactive !== false } : params;
+      const payload = { ...params, interactive: false };
       return await callHost('browser.run', payload);
     }
     if (!entry?.allowBrowserSession) return null;
@@ -520,6 +546,24 @@ export async function loadJsSourceDetail(source, item) {
       ? d.cast.map(c => typeof c === 'string' ? { name: c, role: '', avatar: '' } : { name: c.name || '', role: c.role || '', avatar: resolveImageUrl(c.avatar || '') })
       : [];
     const genres = Array.isArray(d?.genres) ? d.genres : (typeof d?.genre === 'string' && d.genre ? d.genre.split(/[,/、\s]+/).filter(Boolean) : []);
+    const article = Array.isArray(d?.article)
+      ? d.article.map(b => {
+          if (!b) return null;
+          if (b.type === 'image') return { type: 'image', image: resolveImageUrl(b.image) };
+          if (b.type === 'video') return { type: 'video', episodeId: String(b.episodeId || ''), title: String(b.title || ''), poster: b.poster ? resolveImageUrl(b.poster) : '' };
+          if (b.type === 'link') return { type: 'link', text: String(b.text || ''), targetId: String(b.targetId || ''), url: String(b.url || '') };
+          return { type: 'text', text: String(b.text || '') };
+        }).filter(b => {
+          if (!b) return false;
+          if (b.type === 'image') return !!b.image;
+          if (b.type === 'video') return !!b.episodeId;
+          if (b.type === 'link') return !!b.text && (!!b.targetId || !!b.url);
+          return !!b.text;
+        })
+      : [];
+    const comments = Array.isArray(d?.comments) ? d.comments : [];
+    const tags = Array.isArray(d?.tags) ? d.tags : [];
+    const prevNext = d?.prevNext || null;
     return {
       title: d?.title || item.title,
       overview: d?.overview || item.overview || '暂无简介',
@@ -531,6 +575,10 @@ export async function loadJsSourceDetail(source, item) {
       director: d?.director || '',
       cast,
       externalUrl: d?.externalUrl || d?.url || '',
+      article,
+      comments,
+      tags,
+      prevNext,
       lines: [...groupMap.entries()].map(([name, episodes]) => ({ name, episodes }))
     };
   }
@@ -595,21 +643,37 @@ export async function invokeJsLogout(source) {
 
 export function extractSourceBaseUrl(source) {
   if (!source) return '';
-  const candidates = [];
-  if (typeof source.url === 'string' && /^https?:\/\//i.test(source.url)) candidates.push(source.url);
-  if (typeof source.code === 'string') {
-    const m1 = source.code.match(/(?:baseUrl|BASE_URL|HOST|host|siteUrl|origin)\s*[:=]\s*['"`](https?:\/\/[^'"`\s]+)['"`]/);
-    if (m1?.[1]) candidates.push(m1[1]);
-    for (const m of source.code.matchAll(/['"`](https?:\/\/[a-z0-9.-]+\.[a-z]{2,}(?:\/[^'"`\s]*)?)['"`]/gi)) {
-      const u = m[1];
-      if (!/github|raw\.githubusercontent|jsdelivr|unpkg|tmdb\.org|themoviedb|dandanplay|bing\.com|google|apple|w3\.org/i.test(u)) {
-        candidates.push(u);
-        break;
-      }
-    }
+  if (source.id && resolvedBaseUrlCache.has(source.id)) return resolvedBaseUrlCache.get(source.id);
+  if (source._resolvedBaseUrl) return source._resolvedBaseUrl;
+  if (typeof source.url === 'string' && /^https?:\/\//i.test(source.url)) {
+    try { return new URL(source.url).origin; } catch { }
   }
-  for (const raw of candidates) {
-    try { return new URL(raw).origin; } catch { }
+  if (typeof source.code === 'string' && !source.code.trim().startsWith('MHTJS3.')) {
+    const found = extractBaseUrlFromPlainText(source.code);
+    if (found) return found;
+  }
+  if (typeof source.icon === 'string' && /^https?:\/\//i.test(source.icon)) {
+    try {
+      const u = new URL(source.icon);
+      if (!/favicon\.im|google\.com|gstatic\.com|jsdelivr|github/i.test(u.hostname)) return u.origin;
+    } catch { }
+  }
+  return '';
+}
+
+export async function resolveSourceBaseUrlAsync(source) {
+  const cached = extractSourceBaseUrl(source);
+  if (cached) return cached;
+  if (typeof source?.code === 'string' && source.code.trim().startsWith('MHTJS3.')) {
+    try {
+      const plain = await callHost('crypto.decryptScript', { text: source.code.trim() });
+      const found = extractBaseUrlFromPlainText(plain);
+      if (found) {
+        if (source.id) resolvedBaseUrlCache.set(source.id, found);
+        source._resolvedBaseUrl = found;
+        return found;
+      }
+    } catch { }
   }
   return '';
 }

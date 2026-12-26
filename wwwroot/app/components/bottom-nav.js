@@ -1,5 +1,5 @@
 import { state, clearRoutes, pushRoute, saveSettings, saveSources, notify, switchSpace, getSourceSortPref, setSourceSortPref, togglePinSource, isSourcePinned, isSourceAbnormal, sortSourcesList } from '../core/state.js';
-import { getAllHomeSources, extractSourceBaseUrl } from '../core/source-runtime.js';
+import { getAllHomeSources, extractSourceBaseUrl, resolveSourceBaseUrlAsync } from '../core/source-runtime.js';
 import { openSourceSheet, openFolderManagerModal, renderSourceIconHtml, renderFolderIconHtml } from '../views/source-sheet.js';
 import { setFavSegment } from '../views/favorites.js';
 import { invalidateDiscoverCache } from '../views/discover.js';
@@ -347,18 +347,28 @@ export function renderBottomNav() {
 
       items.push({ label: '移至分类', children: folderChildren });
 
-      const loginUrl = targetSrc?.group === 'JS' ? extractSourceBaseUrl(targetSrc.data) : '';
-      if (loginUrl) {
+      if (targetSrc?.group === 'JS') {
         items.push({
-          label: '网页登录同步 Cookie',
+          label: '安全校验 / 登录（同步 Cookie）',
           onClick: async () => {
+            const loginUrl = await resolveSourceBaseUrlAsync(targetSrc.data);
+            if (!loginUrl) {
+              showToast('未解析到该内容源站点地址');
+              return;
+            }
             const res = await callHost('browser.loginWeb', {
               url: loginUrl,
-              title: targetSrc?.name || '账号登录',
+              title: targetSrc?.name || '安全校验 / 登录',
               proxyUrl: state.settings.httpProxy || undefined
             });
             if (res?.ok) {
-              showToast(`已同步 ${res.cookieCount || 0} 条 Cookie`);
+              try {
+                for (let i = localStorage.length - 1; i >= 0; i--) {
+                  const k = localStorage.key(i);
+                  if (k && k.startsWith(`mht_ss_${sid}_sess_`)) localStorage.removeItem(k);
+                }
+              } catch { }
+              showToast(`已完成校验并同步 ${res.cookieCount || 0} 条 Cookie`);
               invalidateDiscoverCache(sid);
               notify();
             }

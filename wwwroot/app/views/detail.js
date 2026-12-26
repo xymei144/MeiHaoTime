@@ -6,7 +6,7 @@ import { cleanMediaTitle, scoreMatchCandidate, isLikelyTrailer } from '../core/m
 import { renderPosterCard, escapeHtml, escapeAttr } from '../components/poster-card.js';
 import { openArtworkViewer } from './artwork-modal.js';
 import { callHost, showToast } from '../core/bridge.js';
-import { logDiag } from '../core/diagnostics.js';
+import { logDiag, formatSourceError } from '../core/diagnostics.js';
 
 const findSourceCache = new Map(); // normTitle -> { ts, matches }
 const detailSessionCache = new Map(); // `${sourceId}:${id}` -> session snapshot
@@ -87,6 +87,10 @@ export async function renderDetail(root, params) {
     trailers: [],
     artwork: { posters: [], backdrops: [], logos: [] },
     recommendations: [],
+    article: baseItem.article || [],
+    comments: baseItem.comments || [],
+    tags: baseItem.tags || [],
+    prevNext: baseItem.prevNext || null,
     lines: hasSavedPreferred ? baseItem.lines : []
   };
   let activeLine = 0;
@@ -156,9 +160,33 @@ export async function renderDetail(root, params) {
       detail.seasonCount ? { label: '季 / 集数', val: `${detail.seasonCount} 季 · ${detail.episodeCount || '-'} 集` } : null
     ].filter(Boolean);
 
+    const renderRichParagraph = (rawText) => {
+      const escaped = escapeHtml(rawText || '');
+      return escaped.replace(/#([^\s#<>&"']{1,30})/g, (_, tag) =>
+        `<button type="button" class="article-hashtag" data-search-tag="${escapeAttr(tag)}">#${tag}</button>`
+      );
+    };
+
+    const isPostLike = Boolean(detail.externalUrl || detail.article?.length || detail.comments?.length);
+    const hasRichArticle = Array.isArray(detail.article) && detail.article.length > 0;
+    const isPostOnly = !hasLines && !loadingDetail && !loadError && isPostLike;
+    const cleanPrevNextTitle = (t) => String(t || '').replace(/^(?:上一篇|下一篇)\s*[:：]\s*/i, '').trim();
+    const openOriginalPost = () => {
+      if (detail.externalUrl) {
+        callHost('browser.loginWeb', {
+          url: detail.externalUrl,
+          title: detail.title,
+          mode: 'reader',
+          proxyUrl: state.settings.httpProxy || undefined
+        });
+      } else {
+        root.querySelector('#detail-article-card, #detail-overview-card')?.scrollIntoView({ behavior: 'smooth' });
+      }
+    };
+
     const mainPlayText = hasLines
       ? (hist && hist.episodeTitle ? `继续播放 · ${hist.episodeTitle}` : '立即播放')
-      : (autoFinding ? '正在匹配片源...' : '查找片源');
+      : (loadError ? '重新加载' : (isPostOnly ? '阅读原帖' : (autoFinding ? '正在匹配片源...' : '查找片源')));
 
     root.innerHTML = `
       <div class="detail-topbar">
@@ -213,6 +241,7 @@ export async function renderDetail(root, params) {
                 <span style="display:inline-flex;align-items:center;">${fav ? SVG_HEART_FILLED : SVG_HEART_EMPTY}</span>
                 <span>${fav ? '已收藏' : '收藏'}</span>
               </button>
+              ${hasLines && detail.externalUrl ? `<button class="btn-tonal-pill" id="detail-post-btn">查看原帖</button>` : ''}
               ${hasLines ? `<button class="btn-tonal-pill" id="detail-find-btn">换片源</button>` : ''}
               ${hasLines && !detail.isLive ? `<button class="btn-tonal-pill" id="detail-dl-btn">↓ 下载</button>` : ''}
               ${detail.trailers?.length > 0 ? `<button class="btn-tonal-pill" id="detail-trailer-btn">预告片</button>` : ''}
@@ -253,10 +282,11 @@ export async function renderDetail(root, params) {
           </section>
         ` : ''}
 
+        ${!hasRichArticle ? `
         <div class="${infoCells.length > 0 ? 'detail-overview-grid' : ''}">
-          <section class="detail-card">
-            <h2 class="detail-section-title">剧情简介</h2>
-            <p id="detail-overview-text" style="color:var(--text-secondary);font-size:13.5px;line-height:1.7;${expandOverview ? '' : 'display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;'}">${escapeHtml(detail.overview)}</p>
+          <section class="detail-card" id="detail-overview-card">
+            <h2 class="detail-section-title">${isPostLike ? '帖子内容' : '剧情简介'}</h2>
+            <p id="detail-overview-text" style="color:var(--text-secondary);font-size:13.5px;line-height:1.7;white-space:pre-line;${expandOverview ? '' : 'display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;'}">${escapeHtml(detail.overview)}</p>
             <button id="toggle-overview" class="detail-overview-toggle ${expandOverview ? 'is-expanded' : ''}" style="display:${expandOverview ? 'inline-flex' : 'none'};">
               <span>${expandOverview ? '收起简介' : '展开简介'}</span>
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
@@ -276,6 +306,19 @@ export async function renderDetail(root, params) {
             </section>
           ` : ''}
         </div>
+        ` : (infoCells.length > 0 ? `
+          <section class="detail-card">
+            <h2 class="detail-section-title">影片信息</h2>
+            <div class="detail-info-grid-compact">
+              ${infoCells.map(c => `
+                <div style="min-width:0;">
+                  <div class="detail-info-label">${escapeHtml(c.label)}</div>
+                  <div class="detail-info-val" title="${escapeAttr(c.val)}">${escapeHtml(c.val)}</div>
+                </div>
+              `).join('')}
+            </div>
+          </section>
+        ` : '')}
 
         ${detail.seasons.length > 0 ? `
           <section class="detail-card">
@@ -341,6 +384,116 @@ export async function renderDetail(root, params) {
                   <img src="${escapeAttr(url)}" data-orig-src="${escapeAttr(url)}" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;" onerror="if(window.__mhtImgError&&this.dataset.proxied!=='1'){window.__mhtImgError(this);return;}this.parentElement.style.display='none'" />
                 </div>
               `).join('')}
+            </div>
+          </section>
+        ` : ''}
+
+        ${hasRichArticle ? `
+          <section class="detail-card" id="detail-article-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid rgba(255,255,255,0.06);">
+              <div style="display:flex;align-items:baseline;gap:10px;">
+                <h2 class="detail-section-title" style="margin:0;">文章正文</h2>
+                ${(() => {
+                  const imgCnt = detail.article.filter(b => b.type === 'image').length;
+                  const vidCnt = detail.article.filter(b => b.type === 'video').length;
+                  const parts = [];
+                  if (imgCnt) parts.push(`${imgCnt} 图`);
+                  if (vidCnt) parts.push(`${vidCnt} 视频`);
+                  return parts.length ? `<span style="font-size:12px;color:var(--text-muted);">${parts.join(' · ')}</span>` : '';
+                })()}
+              </div>
+              <button type="button" class="chip-btn" id="detail-copy-article" style="height:28px;font-size:12px;">复制正文</button>
+            </div>
+            <div class="detail-article-flow">
+              ${(() => {
+                let vidSeq = 0;
+                return detail.article.map((blk, bIdx) => {
+                  if (blk.type === 'image' && blk.image) {
+                    return `<figure class="detail-article-figure" data-article-img="${bIdx}"><img src="${escapeAttr(blk.image)}" data-orig-src="${escapeAttr(blk.image)}" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="window.__mhtImgError && window.__mhtImgError(this)" /></figure>`;
+                  }
+                  if (blk.type === 'link') {
+                    return `<button type="button" class="article-link-btn" data-article-link-idx="${bIdx}"><span>${escapeHtml(blk.text || '查看详情')}</span><span class="article-link-btn-tag">${blk.targetId ? '查看详情 ↗' : '打开链接 ↗'}</span></button>`;
+                  }
+                  if (blk.type === 'video') {
+                    const curSeq = vidSeq++;
+                    const thumb = blk.poster || detail.poster || '';
+                    return `
+                      <div class="article-video-card" data-article-ep-id="${escapeAttr(blk.episodeId || '')}" data-article-vid-seq="${curSeq}">
+                        <div class="article-video-thumb">
+                          ${thumb ? `<img src="${escapeAttr(thumb)}" data-orig-src="${escapeAttr(thumb)}" referrerpolicy="no-referrer" alt="" onerror="window.__mhtImgError && window.__mhtImgError(this)" />` : ''}
+                          <div class="article-video-play">▶</div>
+                        </div>
+                        <div style="min-width:0;flex:1;">
+                          <div style="font-size:13.5px;font-weight:700;color:var(--text-primary);">${escapeHtml(blk.title || `站内视频 ${curSeq + 1}`)}</div>
+                          <div style="font-size:12px;color:var(--text-muted);margin-top:3px;">点击直接播放原站视频</div>
+                        </div>
+                      </div>
+                    `;
+                  }
+                  return blk.text ? `<p class="detail-article-p">${renderRichParagraph(blk.text)}</p>` : '';
+                }).join('');
+              })()}
+            </div>
+            ${Array.isArray(detail.tags) && detail.tags.length > 0 ? `
+              <div class="article-tags-row">
+                ${detail.tags.map(t => `<button type="button" class="article-hashtag" data-search-tag="${escapeAttr(t)}">#${escapeHtml(t)}</button>`).join('')}
+              </div>
+            ` : ''}
+            ${detail.prevNext && (detail.prevNext.prev || detail.prevNext.next) ? `
+              <div class="article-prevnext-row">
+                ${detail.prevNext.prev ? (() => {
+                  const pt = cleanPrevNextTitle(detail.prevNext.prev.title);
+                  return `<button type="button" class="article-prevnext-btn" data-prevnext-id="${escapeAttr(detail.prevNext.prev.id || '')}" data-prevnext-title="${escapeAttr(pt)}">
+                    <span style="font-size:11px;color:var(--text-muted);">‹ 上一篇</span>
+                    <span style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(pt)}</span>
+                  </button>`;
+                })() : ''}
+                ${detail.prevNext.next ? (() => {
+                  const nt = cleanPrevNextTitle(detail.prevNext.next.title);
+                  return `<button type="button" class="article-prevnext-btn" data-prevnext-id="${escapeAttr(detail.prevNext.next.id || '')}" data-prevnext-title="${escapeAttr(nt)}">
+                    <span style="font-size:11px;color:var(--text-muted);">下一篇 ›</span>
+                    <span style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(nt)}</span>
+                  </button>`;
+                })() : ''}
+              </div>
+            ` : ''}
+          </section>
+        ` : ''}
+
+        ${Array.isArray(detail.comments) && detail.comments.length > 0 ? `
+          <section class="detail-card" id="detail-comments-card">
+            <h2 class="detail-section-title">原站评论 · ${detail.comments.length}</h2>
+            <div class="detail-comments-list">
+              ${detail.comments.map(c => {
+                const name = String(c.author || '匿名').trim() || '匿名';
+                const ch = name[0].toUpperCase();
+                let h = 0;
+                for (let i = 0; i < name.length; i++) h = ((h << 5) - h + name.charCodeAt(i)) | 0;
+                const colors = ['#6d28d9','#1d4ed8','#0f766e','#be185d','#b45309','#4338ca','#0369a1','#9f1239'];
+                const bg = colors[Math.abs(h) % colors.length];
+                return `
+                  <div class="detail-comment-item">
+                    <div class="detail-comment-avatar" style="background:${bg};">${escapeHtml(ch)}</div>
+                    <div class="detail-comment-body">
+                      <div class="detail-comment-meta">
+                        <span class="detail-comment-author">${escapeHtml(name)}</span>
+                        ${c.time ? `<span class="detail-comment-time">${escapeHtml(c.time)}</span>` : ''}
+                        ${c.likes ? `<span class="detail-comment-likes">♥ ${escapeHtml(String(c.likes))}</span>` : ''}
+                      </div>
+                      <div class="detail-comment-text">${escapeHtml(c.text || '')}</div>
+                      ${Array.isArray(c.replies) && c.replies.length > 0 ? `
+                        <div class="detail-comment-replies">
+                          ${c.replies.map(r => `
+                            <div class="detail-comment-reply">
+                              <span class="detail-comment-author">${escapeHtml(r.author || '匿名')}</span>${r.time ? ` <span class="detail-comment-time">${escapeHtml(r.time)}</span>` : ''}：<span>${escapeHtml(r.text || '')}</span>
+                            </div>
+                          `).join('')}
+                        </div>
+                      ` : ''}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
             </div>
           </section>
         ` : ''}
@@ -437,9 +590,87 @@ export async function renderDetail(root, params) {
       if (hasLines && rawEpisodes.length > 0) {
         const resumeIdx = hist?.episodeTitle ? rawEpisodes.findIndex(e => e.title === hist.episodeTitle) : -1;
         playEpisode(resumeIdx >= 0 ? resumeIdx : 0, hist?.positionSec || 0);
+      } else if (loadError) {
+        renderDetail(root, { ...params, forceRefresh: true });
+      } else if (isPostOnly) {
+        openOriginalPost();
       } else {
         openFindSourcesModal(detail, applyMountedSource);
       }
+    });
+    root.querySelector('#detail-post-btn')?.addEventListener('click', openOriginalPost);
+    root.querySelector('#detail-copy-article')?.addEventListener('click', async () => {
+      const plain = (detail.article || [])
+        .filter(b => b.type === 'text' && b.text)
+        .map(b => b.text)
+        .join('\n\n');
+      if (!plain) return;
+      try {
+        await navigator.clipboard.writeText(plain);
+        showToast('已复制帖子正文');
+      } catch {
+        showToast('复制失败，请手动划选文本复制');
+      }
+    });
+    root.querySelectorAll('[data-search-tag]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const tag = btn.dataset.searchTag || '';
+        if (!tag) return;
+        pushRoute({
+          name: 'search',
+          params: { initialQuery: tag, sourceId: detail.sourceId, sourceName: srcName }
+        });
+      });
+    });
+    root.querySelectorAll('[data-article-link-idx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const blk = (detail.article || [])[Number(btn.dataset.articleLinkIdx)];
+        if (!blk) return;
+        if (blk.targetId) {
+          pushRoute({
+            name: 'detail',
+            params: { item: { id: blk.targetId, sourceId: detail.sourceId, title: blk.text || detail.title } }
+          });
+        } else if (blk.url) {
+          callHost('browser.loginWeb', {
+            url: blk.url,
+            title: blk.text || detail.title,
+            mode: 'reader',
+            proxyUrl: state.settings.httpProxy || undefined
+          });
+        }
+      });
+    });
+    root.querySelectorAll('[data-article-ep-id]').forEach(card => {
+      card.addEventListener('click', () => {
+        const epId = card.dataset.articleEpId || '';
+        const seq = Number(card.dataset.articleVidSeq || 0);
+        if (!hasLines || rawEpisodes.length === 0) {
+          showToast('当前视频暂不可播放');
+          return;
+        }
+        let idx = rawEpisodes.findIndex(e =>
+          (epId && (String(e.id || '').includes(epId) || String(e.link || '').includes(epId)))
+        );
+        if (idx < 0) idx = Math.min(seq, rawEpisodes.length - 1);
+        playEpisode(Math.max(0, idx));
+      });
+    });
+    root.querySelectorAll('[data-prevnext-id]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nid = btn.dataset.prevnextId;
+        if (!nid) return;
+        pushRoute({
+          name: 'detail',
+          params: { item: { id: nid, sourceId: detail.sourceId, title: btn.dataset.prevnextTitle || detail.title } }
+        });
+      });
+    });
+    root.querySelectorAll('[data-article-img]').forEach(fig => {
+      fig.addEventListener('click', () => {
+        const imgs = (detail.article || []).filter(b => b.type === 'image' && b.image).map(b => b.image);
+        if (imgs.length) openArtworkViewer(detail.title, { posters: imgs, backdrops: [], logos: [] }, 'posters');
+      });
     });
 
     root.querySelector('#detail-find-btn')?.addEventListener('click', () => openFindSourcesModal(detail, applyMountedSource));
@@ -612,6 +843,7 @@ export async function renderDetail(root, params) {
 
   async function autoFindBestSource() {
     if (manualSourceLocked || detail.lines.length > 0 || detail.isLive || detail.isAudio || detail.isSquare) return;
+    if (detail.externalUrl || detail.article?.length || detail.comments?.length) return;
     if (!isAlive()) return;
 
     const cacheKey = cleanMediaTitle(detail.title).toLowerCase();
@@ -807,6 +1039,7 @@ export async function renderDetail(root, params) {
   async function enrichWithTmdb() {
     if (baseItem.sourceId === 'tmdb' || baseItem.isLive || baseItem.isAudio || baseItem.isSquare) return;
     if (baseItem.sourceId === 'builtin_radio' || baseItem.sourceId === 'builtin_podcasts') return;
+    if (detail.externalUrl || detail.article?.length || detail.comments?.length) return;
     try {
       const query = cleanMediaTitle(detail.title || baseItem.title);
       if (!query) return;
@@ -910,16 +1143,16 @@ export async function renderDetail(root, params) {
     }
   } catch (e) {
     console.warn('detail load error', e);
-    loadError = e?.message || '未知错误';
+    loadError = formatSourceError(e);
     if (detail.overview === '正在加载详情...') {
-      detail.overview = '暂未获取到简介，可点击「找片源」跨源搜索该影片。';
+      detail.overview = '详情加载失败，请点击重试。';
     }
   } finally {
     loadingDetail = false;
     if (isAlive()) {
       saveSessionSnapshot(true);
       draw();
-      if (!manualSourceLocked && detail.lines.length === 0) autoFindBestSource();
+      if (!manualSourceLocked && !loadError && detail.lines.length === 0) autoFindBestSource();
     }
   }
 }

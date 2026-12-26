@@ -1,9 +1,18 @@
 import { state } from '../core/state.js';
 
+function normalizeProxyUrl(url) {
+  const s = String(url || '');
+  const curBase = state.hostPaths?.proxyBaseUrl || '';
+  if (!curBase || !s.startsWith('http://127.0.0.1:')) return s;
+  return s.replace(/^http:\/\/127\.0\.0\.1:\d+(?=\/proxy\b)/, curBase);
+}
+
 export function renderPosterCard(item, idx = 0) {
+  const posterSrc = normalizeProxyUrl(item.poster);
+  const fallbacksList = Array.isArray(item.posterFallbacks) ? item.posterFallbacks.map(normalizeProxyUrl) : [];
   const ratingHtml = item.rating ? `<span class="poster-rating">★ ${escapeHtml(item.rating)}</span>` : '';
-  const fallbacksJson = Array.isArray(item.posterFallbacks) && item.posterFallbacks.length > 0
-    ? JSON.stringify(item.posterFallbacks)
+  const fallbacksJson = fallbacksList.length > 0
+    ? JSON.stringify(fallbacksList)
     : '';
   const isSquare = !!(item.isSquare || item.isAudio);
   const isLive = !!(item.isLive || item.mediaType === 'live');
@@ -62,11 +71,11 @@ export function renderPosterCard(item, idx = 0) {
       `;
     }
   } else {
-    posterHtml = item.poster
+    posterHtml = posterSrc
       ? `
         <img
-          src="${escapeAttr(item.poster)}"
-          data-orig-src="${escapeAttr(item.poster)}"
+          src="${escapeAttr(posterSrc)}"
+          data-orig-src="${escapeAttr(posterSrc)}"
           ${fallbacksJson ? `data-fallbacks="${escapeAttr(fallbacksJson)}"` : ''}
           ${item.isChannelLogo || isLive ? 'style="object-fit:contain;padding:14px 16px;background:radial-gradient(circle at 50% 42%, rgba(255,255,255,0.10), rgba(17,20,29,0.96));"' : ''}
           referrerpolicy="no-referrer"

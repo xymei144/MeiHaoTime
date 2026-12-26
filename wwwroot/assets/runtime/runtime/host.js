@@ -122,16 +122,22 @@ function page(p,seen=new Set(),allowHttp=true){
  assert.ok(own(p,'nextCursor'));if(p.nextCursor!==null){text(p.nextCursor,2048);assert.ok(!seen.has(p.nextCursor),'repeated cursor');seen.add(p.nextCursor);}return p;
 }
 function detail(d,id,allowHttp=true){
- keys(d,['id','title','kind','poster','summary','subtitle','rating','groups','catchupDays','epgName','externalUrl']);assert.equal(d.id,id);card(Object.assign({title:id},Object.fromEntries(Object.entries(d).filter(([k])=>!['groups','summary'].includes(k)))),allowHttp);
- if(own(d,'summary'))text(d.summary,65536,true);assert.ok(Array.isArray(d.groups));unique(d.groups.map(g=>g.id));
+ keys(d,['id','title','kind','poster','summary','subtitle','rating','groups','catchupDays','epgName','externalUrl','article','comments','tags','prevNext']);assert.equal(d.id,id);card(Object.assign({title:id},Object.fromEntries(Object.entries(d).filter(([k])=>!['groups','summary','article','comments','tags','prevNext'].includes(k)))),allowHttp);
+ if(own(d,'summary'))text(d.summary,65536,true);
+ if(own(d,'article')){assert.ok(Array.isArray(d.article)&&d.article.length<=300);for(const b of d.article){keys(b,['type','text','image','targetId','url','episodeId','title','poster']);assert.ok(['text','image','link','video'].includes(b.type));if(b.type==='text')text(b.text,65536,true);else if(b.type==='image')imageRef(b.image,allowHttp);else if(b.type==='link'){text(b.text,240);if(own(b,'targetId'))text(b.targetId,240);if(own(b,'url'))url(b.url,allowHttp);}else if(b.type==='video'){text(b.episodeId,240);if(own(b,'title'))text(b.title,240,true);if(own(b,'poster'))imageRef(b.poster,allowHttp);}}}
+ if(own(d,'tags')){assert.ok(Array.isArray(d.tags)&&d.tags.length<=60);for(const t of d.tags)text(t,80);}
+ if(own(d,'prevNext')){object(d.prevNext);keys(d.prevNext,['prev','next']);for(const k of ['prev','next'])if(d.prevNext[k]){keys(d.prevNext[k],['id','title','url']);text(d.prevNext[k].id,240);text(d.prevNext[k].title,240);if(own(d.prevNext[k],'url'))url(d.prevNext[k].url,allowHttp);}}
+ if(own(d,'comments')){assert.ok(Array.isArray(d.comments)&&d.comments.length<=200);for(const c of d.comments){keys(c,['author','time','text','likes','replies']);text(c.author,120,true);if(own(c,'time'))text(String(c.time),80,true);text(c.text,16384);if(own(c,'likes'))assert.ok(Number.isFinite(Number(c.likes)));if(own(c,'replies')){assert.ok(Array.isArray(c.replies)&&c.replies.length<=50);for(const r of c.replies){keys(r,['author','time','text']);text(r.author,120,true);if(own(r,'time'))text(String(r.time),80,true);text(r.text,16384);}}}}
+ assert.ok(Array.isArray(d.groups));unique(d.groups.map(g=>g.id));
  for(const g of d.groups){keys(g,['id','name','episodes']);text(g.id);text(g.name,240);assert.ok(Array.isArray(g.episodes));unique(g.episodes.map(e=>e.id));if(d.kind==='movie')assert.ok(g.episodes.length<=1);for(const e of g.episodes){keys(e,['id','name','subtitle','poster']);text(e.id);text(e.name,240);if(own(e,'subtitle'))text(e.subtitle,1024,true);if(e.poster)imageRef(e.poster,allowHttp);}}return d;
 }
 function play(p,source){
  keys(p,['sources']);assert.ok(Array.isArray(p.sources));unique(p.sources.map(s=>s.id));
  for(const s of p.sources){
-   keys(s,['id','name','url','manifest','baseUrl','mime','headers','downloadable','processor','summary','cenc','cencDash']);text(s.id);text(s.name,240);assert.notEqual(own(s,'url'),own(s,'manifest'));
+   keys(s,['id','name','url','manifest','baseUrl','mime','headers','downloadable','processor','summary','cenc','cencDash','danmaku']);text(s.id);text(s.name,240);assert.notEqual(own(s,'url'),own(s,'manifest'));
   if(own(s,'url'))url(s.url,source.allowHttp);else{assert.ok(source.requires?.includes('memoryHls'));text(s.manifest,2*1024*1024);assert.ok(s.manifest.startsWith('#EXTM3U'));url(s.baseUrl,source.allowHttp);}
   if(s.summary)text(s.summary,65536,true);if(s.mime)text(s.mime,120);if(own(s,'downloadable'))assert.equal(typeof s.downloadable,'boolean');
+  if(s.danmaku){keys(s.danmaku,['url','headers','format','items']);if(own(s.danmaku,'url'))url(s.danmaku.url,source.allowHttp);if(own(s.danmaku,'items'))assert.ok(Array.isArray(s.danmaku.items)&&s.danmaku.items.length<=20000);}
   if(s.headers){object(s.headers);for(const [k,v]of Object.entries(s.headers)){assert.ok(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(k));text(v,16384,true);assert.ok(!/[\r\n]/.test(v));}}
    if(s.cenc){assert.ok(source.requires?.includes('cencMp4'),'需要 cencMp4 能力声明');object(s.cenc);assert.ok(!s.processor&&!s.manifest,'CENC 片源不能混合其他处理器');}
    if(s.cencDash){
@@ -189,7 +195,7 @@ async function request(method,address,options={},followRedirects=true){
  if(own(options,'json'))p.data=JSON.stringify(options.json);if(own(options,'text'))p.data=options.text;if(own(options,'bytes')){text(options.bytes,12*1024*1024,true);p.bodyBase64=options.bytes;}
  const result=await asyncCall('request',p),responseHeaders={};
  url(result.url,source.allowHttp);
- for(const [k,v]of Object.entries(result.headers||{}))if(k.toLowerCase()!=='set-cookie')responseHeaders[k.toLowerCase()]=v;
+ for(const [k,v]of Object.entries(result.headers||{}))responseHeaders[k.toLowerCase()]=v;
  let data=result.data;
  if(type==='json'){try{data=JSON.parse(data);}catch(e){fail('INVALID_RESPONSE','接口返回的 JSON 无效');}}
  return {status:result.statusCode,url:result.url,headers:responseHeaders,data,...(Number.isInteger(result.size)?{size:result.size}:{})};
@@ -327,7 +333,11 @@ globalThis.__wbDetail=async p=>{
  const names=d.groups.map(g=>g.name);
  // Serialize an inline series poster once, even for hundreds of episodes.
  const parent=entry(d),sharePoster=inlineImage(parent.posterPath) || (typeof d.poster==='object' && /data:image\//i.test(parent.posterPath));
- return Object.assign(parent,{title:d.title||'',overview:d.summary||'',childItems:d.groups.flatMap(g=>g.episodes.map(e=>({id:JSON.stringify([d.id,g.id,e.id]),type:'url',title:e.name,description:e.subtitle||'',
+ const article=Array.isArray(d.article)?d.article.map(b=>{if(b.type==='image')return {type:'image',image:imagePath(b.image)};if(b.type==='video')return {...b,...(b.poster?{poster:imagePath(b.poster)}:{})};return b;}):undefined;
+ const comments=Array.isArray(d.comments)?d.comments:undefined;
+ const tags=Array.isArray(d.tags)?d.tags:undefined;
+ const prevNext=d.prevNext||undefined;
+ return Object.assign(parent,{title:d.title||'',overview:d.summary||'',...(article?{article}:{}),...(comments?{comments}:{}),...(tags?{tags}:{}),...(prevNext?{prevNext}:{}),childItems:d.groups.flatMap(g=>g.episodes.map(e=>({id:JSON.stringify([d.id,g.id,e.id]),type:'url',title:e.name,description:e.subtitle||'',
  ...(sharePoster && (!e.poster || e.poster===d.poster)?{inheritPoster:true}:{posterPath:e.poster?imagePath(e.poster):parent.posterPath}),
  episodeGroup:names.filter(n=>n===g.name).length>1?g.name+' · '+g.id:g.name,
  isLive:d.kind==='live',isAudio:source.category==='podcast'||source.category==='radio',link:'mht:episode:'+encodeURIComponent(JSON.stringify({contentId:d.id,groupId:g.id,episodeId:e.id,live:d.kind==='live'}))})))});

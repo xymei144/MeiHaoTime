@@ -177,6 +177,7 @@ public sealed class LocalMediaProxy : IDisposable
         {
             "crypto.gzip" => HandleCryptoGzip(p),
             "crypto.rsa" => HandleCryptoRsa(p),
+            "crypto.aesGcm" => HandleCryptoAesGcm(p),
             _ => null
         };
 
@@ -186,6 +187,66 @@ public sealed class LocalMediaProxy : IDisposable
         res.ContentLength64 = buf.Length;
         await res.OutputStream.WriteAsync(buf).ConfigureAwait(false);
         res.Close();
+    }
+
+    private static string HandleCryptoAesGcm(JsonElement p)
+    {
+        var text = p.TryGetProperty("text", out var tEl) ? tEl.GetString() ?? "" : "";
+        var keyStr = p.TryGetProperty("key", out var kEl) ? kEl.GetString() ?? "" : "";
+        var ivStr = p.TryGetProperty("iv", out var ivEl) ? ivEl.GetString() ?? "" : "";
+        var decrypt = p.TryGetProperty("decrypt", out var dEl) && dEl.GetBoolean();
+        var keyEnc = (p.TryGetProperty("keyEncoding", out var ke) ? ke.GetString() ?? "utf8" : "utf8").ToLowerInvariant();
+        var ivEnc = (p.TryGetProperty("ivEncoding", out var ive) ? ive.GetString() ?? "utf8" : "utf8").ToLowerInvariant();
+        var inEnc = (p.TryGetProperty("inputEncoding", out var ie) ? ie.GetString() ?? (decrypt ? "base64" : "utf8") : (decrypt ? "base64" : "utf8")).ToLowerInvariant();
+        var outEnc = (p.TryGetProperty("outputEncoding", out var oe) ? oe.GetString() ?? (decrypt ? "utf8" : "base64") : (decrypt ? "utf8" : "base64")).ToLowerInvariant();
+
+        static byte[] DecodeBytes(string val, string enc) => enc switch
+        {
+            "hex" => Convert.FromHexString(val.Replace(" ", "")),
+            "base64" => Convert.FromBase64String(val),
+            "latin1" => Encoding.Latin1.GetBytes(val),
+            _ => Encoding.UTF8.GetBytes(val)
+        };
+
+        static string EncodeBytes(byte[] raw, string enc) => enc switch
+        {
+            "hex" => Convert.ToHexString(raw).ToLowerInvariant(),
+            "base64" => Convert.ToBase64String(raw),
+            "latin1" => Encoding.Latin1.GetString(raw),
+            _ => Encoding.UTF8.GetString(raw)
+        };
+
+        var keyBytes = DecodeBytes(keyStr, keyEnc);
+        var ivBytes = string.IsNullOrEmpty(ivStr) ? new byte[12] : DecodeBytes(ivStr, ivEnc);
+        byte[]? aadBytes = null;
+        if (p.TryGetProperty("aad", out var aadEl) && aadEl.ValueKind == JsonValueKind.String)
+        {
+            var aadStr = aadEl.GetString() ?? "";
+            var aadEnc = (p.TryGetProperty("aadEncoding", out var ae) ? ae.GetString() ?? "utf8" : "utf8").ToLowerInvariant();
+            aadBytes = DecodeBytes(aadStr, aadEnc);
+        }
+
+        using var gcm = new AesGcm(keyBytes, 16);
+        if (decrypt)
+        {
+            var input = DecodeBytes(text, inEnc);
+            if (input.Length < 16) throw new ArgumentException("AES-GCM cipher too short");
+            int cipherLen = input.Length - 16;
+            var cipher = input.AsSpan(0, cipherLen);
+            var tag = input.AsSpan(cipherLen, 16);
+            var plain = new byte[cipherLen];
+            gcm.Decrypt(ivBytes, cipher, tag, plain, aadBytes);
+            return EncodeBytes(plain, outEnc);
+        }
+        else
+        {
+            var plain = DecodeBytes(text, inEnc);
+            var combined = new byte[plain.Length + 16];
+            var cipher = combined.AsSpan(0, plain.Length);
+            var tag = combined.AsSpan(plain.Length, 16);
+            gcm.Encrypt(ivBytes, plain, cipher, tag, aadBytes);
+            return EncodeBytes(combined, outEnc);
+        }
     }
 
     private static string HandleCryptoGzip(JsonElement p)

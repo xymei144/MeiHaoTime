@@ -4,8 +4,10 @@ using System.Windows.Interop;
 using System.Windows.Threading;
 using Wpf = System.Windows;
 using WpfControls = System.Windows.Controls;
+using WpfEffects = System.Windows.Media.Effects;
 using WpfInput = System.Windows.Input;
 using WpfMedia = System.Windows.Media;
+using WpfAnim = System.Windows.Media.Animation;
 using WpfPrimitives = System.Windows.Controls.Primitives;
 using WpfShapes = System.Windows.Shapes;
 
@@ -235,6 +237,21 @@ public sealed class MpvOverlayWindow : Wpf.Window
 
     private readonly WpfMedia.SolidColorBrush AccentBrush = new(WpfMedia.Color.FromRgb(0xC4, 0xB5, 0xFD));
     private readonly WpfMedia.SolidColorBrush AccentTextBrush = new(WpfMedia.Color.FromRgb(0x1A, 0x10, 0x33));
+    private readonly WpfControls.Canvas _danmakuCanvas;
+    private readonly double[] _danmakuLaneFreeAt = new double[24];
+    private static readonly WpfEffects.DropShadowEffect _dmShadow = CreateDanmakuShadow();
+    private static WpfEffects.DropShadowEffect CreateDanmakuShadow()
+    {
+        var eff = new WpfEffects.DropShadowEffect
+        {
+            Color = WpfMedia.Colors.Black,
+            ShadowDepth = 1.2,
+            BlurRadius = 3.5,
+            Opacity = 0.92
+        };
+        eff.Freeze();
+        return eff;
+    }
     private static readonly WpfMedia.SolidColorBrush PillBgBrush = new(WpfMedia.Color.FromArgb(30, 255, 255, 255));
     private static readonly WpfMedia.SolidColorBrush PillHoverBrush = new(WpfMedia.Color.FromArgb(46, 255, 255, 255));
     private static readonly WpfMedia.SolidColorBrush CardBgBrush = new(WpfMedia.Color.FromArgb(238, 17, 20, 28));
@@ -290,6 +307,16 @@ public sealed class MpvOverlayWindow : Wpf.Window
         WpfInput.KeyboardNavigation.SetDirectionalNavigation(_root, WpfInput.KeyboardNavigationMode.None);
         WpfInput.KeyboardNavigation.SetTabNavigation(_root, WpfInput.KeyboardNavigationMode.None);
         Content = _root;
+
+        _danmakuCanvas = new WpfControls.Canvas
+        {
+            IsHitTestVisible = false,
+            ClipToBounds = true,
+            VerticalAlignment = Wpf.VerticalAlignment.Top,
+            HorizontalAlignment = Wpf.HorizontalAlignment.Stretch,
+            Background = WpfMedia.Brushes.Transparent
+        };
+        _root.Children.Add(_danmakuCanvas);
 
         // 1. Top HUD
         _topHud = new WpfControls.Border
@@ -995,10 +1022,11 @@ public sealed class MpvOverlayWindow : Wpf.Window
         };
         _switchPopup.Closed += (_, _) => { _lastSwitchClosedAt = DateTime.UtcNow; BumpHud(); };
 
-        // 5. Bottom 2px mini progress bar when HUD is hidden
+        // 5. Bottom 2px mini progress bar when HUD is hidden (inset to stay inside rounded window corners)
         _miniBarGrid = new WpfControls.Grid
         {
             Height = 2,
+            Margin = new Wpf.Thickness(18, 0, 18, 2),
             VerticalAlignment = Wpf.VerticalAlignment.Bottom,
             Background = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(45, 255, 255, 255)),
             Visibility = Wpf.Visibility.Collapsed,
@@ -1008,12 +1036,14 @@ public sealed class MpvOverlayWindow : Wpf.Window
         {
             HorizontalAlignment = Wpf.HorizontalAlignment.Left,
             Background = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(135, 255, 255, 255)),
+            CornerRadius = new Wpf.CornerRadius(1),
             Width = 0
         };
         _miniFillBar = new WpfControls.Border
         {
             HorizontalAlignment = Wpf.HorizontalAlignment.Left,
             Background = AccentBrush,
+            CornerRadius = new Wpf.CornerRadius(1),
             Width = 0
         };
         _miniBarGrid.Children.Add(_miniBufBar);
@@ -2837,6 +2867,105 @@ public sealed class MpvOverlayWindow : Wpf.Window
         _osdTimer.Start();
     }
 
+    public void ClearDanmaku()
+    {
+        _danmakuCanvas.Children.Clear();
+        Array.Clear(_danmakuLaneFreeAt, 0, _danmakuLaneFreeAt.Length);
+    }
+
+    public void EmitDanmakuBatch(JsonElement p)
+    {
+        if (!IsVisible || ActualWidth < 120) return;
+        if (!p.TryGetProperty("items", out var itemsEl) || itemsEl.ValueKind != JsonValueKind.Array) return;
+
+        double fontSize = p.TryGetProperty("fontSize", out var fsEl) && fsEl.TryGetDouble(out var fs) ? Math.Clamp(fs, 14, 38) : 22;
+        double opacity = p.TryGetProperty("opacity", out var opEl) && opEl.TryGetDouble(out var op) ? Math.Clamp(op, 0.15, 1.0) : 0.85;
+        double areaPct = p.TryGetProperty("areaPct", out var arEl) && arEl.TryGetDouble(out var ar) ? Math.Clamp(ar, 15, 100) : 50;
+        double speed = p.TryGetProperty("speed", out var spEl) && spEl.TryGetDouble(out var sp) ? Math.Clamp(sp, 0.4, 2.5) : 1.0;
+        int maxLanes = p.TryGetProperty("maxLanes", out var mlEl) && mlEl.TryGetInt32(out var ml) ? Math.Clamp(ml, 1, 20) : 8;
+
+        _danmakuCanvas.Opacity = opacity;
+        double canvasH = Math.Max(80, ActualHeight * areaPct / 100.0);
+        _danmakuCanvas.Height = canvasH;
+
+        double rowH = fontSize * 1.42;
+        int lanes = Math.Clamp(Math.Min(maxLanes, (int)(canvasH / rowH)), 1, 20);
+        double durSec = Math.Clamp(7.5 / speed, 3.0, 14.0);
+        double nowSec = Environment.TickCount64 / 1000.0;
+        double hostW = ActualWidth;
+
+        int emitted = 0;
+        foreach (var item in itemsEl.EnumerateArray())
+        {
+            if (emitted >= 24) break;
+            var txt = item.TryGetProperty("text", out var tEl) ? (tEl.GetString() ?? "").Trim() : "";
+            if (string.IsNullOrEmpty(txt)) continue;
+            emitted++;
+
+            int chosenLane = -1;
+            double earliest = double.MaxValue;
+            int earliestLane = 0;
+            for (int i = 0; i < lanes; i++)
+            {
+                if (_danmakuLaneFreeAt[i] <= nowSec)
+                {
+                    chosenLane = i;
+                    break;
+                }
+                if (_danmakuLaneFreeAt[i] < earliest)
+                {
+                    earliest = _danmakuLaneFreeAt[i];
+                    earliestLane = i;
+                }
+            }
+            if (chosenLane < 0) chosenLane = earliestLane;
+
+            var colorHex = item.TryGetProperty("color", out var cEl) ? (cEl.GetString() ?? "#FFFFFF") : "#FFFFFF";
+            WpfMedia.Brush fgBrush = WpfMedia.Brushes.White;
+            try
+            {
+                var col = (WpfMedia.Color)WpfMedia.ColorConverter.ConvertFromString(colorHex);
+                var b = new WpfMedia.SolidColorBrush(col);
+                b.Freeze();
+                fgBrush = b;
+            }
+            catch { }
+
+            var tb = new WpfControls.TextBlock
+            {
+                Text = txt,
+                FontFamily = new WpfMedia.FontFamily("Microsoft YaHei UI"),
+                FontSize = fontSize,
+                FontWeight = Wpf.FontWeights.Bold,
+                Foreground = fgBrush,
+                Effect = _dmShadow,
+                IsHitTestVisible = false
+            };
+            tb.Measure(new Wpf.Size(double.PositiveInfinity, double.PositiveInfinity));
+            double textW = Math.Max(40, tb.DesiredSize.Width);
+
+            var trans = new WpfMedia.TranslateTransform(hostW + 18, 0);
+            tb.RenderTransform = trans;
+            WpfControls.Canvas.SetTop(tb, 12 + chosenLane * rowH);
+            _danmakuCanvas.Children.Add(tb);
+
+            // 按文本宽度估算尾部完全进入屏幕所需时间，防止前后弹幕重叠
+            double totalDist = hostW + textW + 50;
+            double enterDelay = durSec * ((textW + 28) / Math.Max(1, totalDist));
+            _danmakuLaneFreeAt[chosenLane] = Math.Max(nowSec, _danmakuLaneFreeAt[chosenLane]) + enterDelay;
+
+            var anim = new WpfAnim.DoubleAnimation
+            {
+                From = hostW + 18,
+                To = -textW - 32,
+                Duration = new Wpf.Duration(TimeSpan.FromSeconds(durSec)),
+                FillBehavior = WpfAnim.FillBehavior.Stop
+            };
+            anim.Completed += (_, _) => _danmakuCanvas.Children.Remove(tb);
+            trans.BeginAnimation(WpfMedia.TranslateTransform.XProperty, anim);
+        }
+    }
+
     public void SetMiniPipMode(bool isPip)
     {
         if (_isMiniPip == isPip) return;
@@ -2910,6 +3039,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         {
             _cursorWatchTimer.Stop();
             _lastSyncRect = System.Drawing.Rectangle.Empty;
+            ClearDanmaku();
             if (IsVisible) Hide();
             return;
         }

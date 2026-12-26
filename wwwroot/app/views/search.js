@@ -77,13 +77,37 @@ export function renderSearch(root, params = {}) {
     const actionWrap = root.querySelector('#search-action-wrap');
     if (statusEl) statusEl.textContent = statusText;
     if (actionWrap) {
-      actionWrap.innerHTML = searching
+      const canReset = Boolean(searching || lastQuery || lastResults.length > 0 || selectedSourceId);
+      const mainBtn = searching
         ? `<button type="button" id="search-stop-btn" class="btn-tonal-pill" style="height:46px;padding:0 20px;">暂停搜索</button>`
         : `<button type="submit" class="btn-primary-pill" style="flex:0 0 auto;padding:0 24px;height:46px;">搜索</button>`;
+      const resetBtn = canReset
+        ? `<button type="button" id="search-reset-btn" class="btn-tonal-pill" style="height:46px;padding:0 16px;" title="清空输入与结果并重置筛选">重置</button>`
+        : '';
+      actionWrap.style.cssText = 'display:flex;gap:8px;align-items:center;';
+      actionWrap.innerHTML = `${mainBtn}${resetBtn}`;
       actionWrap.querySelector('#search-stop-btn')?.addEventListener('click', () => {
         aborted = true;
         searching = false;
         statusText = '已暂停搜索';
+        renderResultsArea();
+      });
+      actionWrap.querySelector('#search-reset-btn')?.addEventListener('click', () => {
+        aborted = true;
+        searching = false;
+        lastQuery = '';
+        lastResults = [];
+        selectedSourceId = '';
+        scopeMode = 'all';
+        statusText = '';
+        const inp = root.querySelector('#search-input');
+        if (inp) {
+          inp.value = '';
+          inp.focus();
+        }
+        const clrBtn = root.querySelector('#search-clear-btn');
+        if (clrBtn) clrBtn.style.display = 'none';
+        refreshScopeUi();
         renderResultsArea();
       });
     }
@@ -145,6 +169,8 @@ export function renderSearch(root, params = {}) {
       if (e.target.closest('[data-del-hist-q]')) return;
       const inp = root.querySelector('#search-input');
       if (inp) inp.value = b.dataset.histQ;
+      const clrBtn = root.querySelector('#search-clear-btn');
+      if (clrBtn) clrBtn.style.display = (b.dataset.histQ || '').length > 0 ? 'inline-grid' : 'none';
       runSearch(b.dataset.histQ);
     }));
     host.querySelectorAll('.poster-card').forEach(el => {
@@ -460,6 +486,8 @@ export function renderSearch(root, params = {}) {
   if (params?.initialQuery && (params.initialQuery !== lastQuery || sourceChanged)) {
     const inp = root.querySelector('#search-input');
     if (inp) inp.value = params.initialQuery;
+    const clrBtn = root.querySelector('#search-clear-btn');
+    if (clrBtn) clrBtn.style.display = String(params.initialQuery).length > 0 ? 'inline-grid' : 'none';
     runSearch(params.initialQuery);
   }
 }
