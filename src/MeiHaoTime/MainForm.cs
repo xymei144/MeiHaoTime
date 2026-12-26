@@ -657,7 +657,21 @@ public sealed class MainForm : Form
             e.Handled = true;
         };
 
-        _webView.Source = new Uri($"{_proxy.BaseUrl}/index.html");
+        var appVer = typeof(MainForm).Assembly.GetName().Version?.ToString(3) ?? "1.0.8";
+        try
+        {
+            var verMarker = Path.Combine(_paths.DataRoot, "last_app_version.txt");
+            var prevVer = File.Exists(verMarker) ? File.ReadAllText(verMarker).Trim() : "";
+            if (!string.Equals(prevVer, appVer, StringComparison.Ordinal))
+            {
+                await _webView.CoreWebView2.Profile.ClearBrowsingDataAsync(
+                    CoreWebView2BrowsingDataKinds.DiskCache | CoreWebView2BrowsingDataKinds.CacheStorage);
+                File.WriteAllText(verMarker, appVer);
+            }
+        }
+        catch { }
+
+        _webView.Source = new Uri($"{_proxy.BaseUrl}/index.html?v={appVer}");
     }
 
     protected override void WndProc(ref Message m)

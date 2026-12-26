@@ -394,6 +394,9 @@ public sealed class LocalMediaProxy : IDisposable
         }
 
         res.ContentType = GetMimeType(full);
+        res.Headers["Cache-Control"] = "no-store, no-cache, must-revalidate";
+        res.Headers["Pragma"] = "no-cache";
+        res.Headers["Expires"] = "0";
         var bytes = await File.ReadAllBytesAsync(full).ConfigureAwait(false);
         res.ContentLength64 = bytes.Length;
         await res.OutputStream.WriteAsync(bytes).ConfigureAwait(false);

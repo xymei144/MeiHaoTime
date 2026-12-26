@@ -32,19 +32,40 @@ function renderApp() {
   renderBottomNav();
   updateMiniBar();
 
-  if (state.route) {
-    const { name, params } = state.route;
-    if (name === 'search') return renderSearch(root, params);
-    if (name === 'more') return renderMoreGrid(root, params);
-    if (name === 'detail') return renderDetail(root, params);
-    if (name === 'player') return renderPlayer(root, params);
-    if (name === 'audio') return renderAudioPlayer(root, params);
-    if (name === 'settings-sub') return renderSettingsSub(root, params);
-  }
+  try {
+    if (state.route) {
+      const { name, params } = state.route;
+      if (name === 'search') return renderSearch(root, params);
+      if (name === 'more') return renderMoreGrid(root, params);
+      if (name === 'detail') return renderDetail(root, params);
+      if (name === 'player') return renderPlayer(root, params);
+      if (name === 'audio') return renderAudioPlayer(root, params);
+      if (name === 'settings-sub') return renderSettingsSub(root, params);
+    }
 
-  if (state.tab === 'favorites') return renderFavorites(root);
-  if (state.tab === 'settings') return renderSettings(root);
-  return renderDiscover(root);
+    if (state.tab === 'favorites') return renderFavorites(root);
+    if (state.tab === 'settings') return renderSettings(root);
+    return renderDiscover(root);
+  } catch (err) {
+    const viewName = state.route?.name || state.tab || 'unknown';
+    const msg = String(err?.message || err || '未知错误');
+    logDiag('error', 'router', `${viewName}: ${err?.stack || msg}`);
+    const safeMsg = msg.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    root.innerHTML = `
+      <div class="empty-state" style="min-height:60vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:32px;text-align:center;">
+        <div style="font-size:18px;font-weight:600;color:var(--text-primary,#fff);">页面渲染遇到问题</div>
+        <div style="max-width:520px;font-size:13px;line-height:1.6;color:var(--text-secondary,rgba(255,255,255,0.68));word-break:break-word;">${safeMsg}</div>
+        <button type="button" id="mht-route-fallback-btn" class="btn-primary-pill" style="flex:0 0 auto;padding:8px 20px;">返回上一页</button>
+      </div>
+    `;
+    root.querySelector('#mht-route-fallback-btn')?.addEventListener('click', () => {
+      if (state.route) popRoute();
+      else {
+        state.tab = 'discover';
+        renderApp();
+      }
+    });
+  }
 }
 
 window.__mhtImgError = function (img) {
@@ -93,7 +114,7 @@ function installDragScroll() {
   document.addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;
     const track = e.target.closest('.rail-track, .cast-track, .chips-scroller');
-    if (!track) return;
+    if (!track || track._railCtrlBound) return;
     activeEl = track;
     startX = e.clientX;
     scrollLeft = track.scrollLeft;
@@ -109,15 +130,16 @@ function installDragScroll() {
 
   window.addEventListener('mouseup', () => {
     if (!activeEl) return;
+    const targetEl = activeEl;
+    activeEl = null;
     if (moved) {
       const preventClick = (ev) => {
         ev.stopPropagation();
         ev.preventDefault();
       };
-      activeEl.addEventListener('click', preventClick, { capture: true, once: true });
-      setTimeout(() => activeEl?.removeEventListener('click', preventClick, { capture: true }), 80);
+      targetEl.addEventListener('click', preventClick, { capture: true, once: true });
+      setTimeout(() => targetEl.removeEventListener('click', preventClick, { capture: true }), 80);
     }
-    activeEl = null;
   });
 }
 

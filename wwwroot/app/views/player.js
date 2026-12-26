@@ -72,7 +72,7 @@ export function renderPlayer(root, params) {
   let lastDanmakuEmitSec = -1;
   let danmakuLoadSeq = 0;
   let currentNativeDanmaku = null;
-  const getActiveSource = () => getActiveSource();
+  const getActiveSource = () => findSourceById(item.playSourceId || item.sourceId);
   let epgGroups = [];
   let epgExpanded = new Set();
   let catchupRange = null;
@@ -3687,7 +3687,7 @@ export function renderPlayer(root, params) {
       movieEndedDismissed = false;
       root.querySelector('#pl-next-card')?.classList.remove('is-visible');
       seekTo(0, true);
-      if (engine !== 'web') callHost('mpv.setPause', { paused: false }).catch(() => {});
+      if (engine !== 'web') callHost('mpv.pause', { paused: false }).catch(() => {});
       else root.querySelector('#video-el')?.play().catch(() => {});
       syncMpvOverlay();
       return;
