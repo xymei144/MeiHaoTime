@@ -40,6 +40,21 @@ function extractQualityTags(text) {
   return [...new Set(matches.map(t => t.toUpperCase()))].slice(0, 2);
 }
 
+function isCommunityPost(d) {
+  if (!d) return false;
+  if (d.sourceId === 'tmdb' || d.sourceId === 'zhuixin') return false;
+  if (Array.isArray(d.article) && d.article.length > 0) return true;
+  if (Array.isArray(d.comments) && d.comments.length > 0) return true;
+  if (d.externalUrl && !d.tmdbId && !(d.seasons?.length > 0) && d.mediaType !== 'movie' && d.mediaType !== 'tv') {
+    const src = findSourceById(d.sourceId);
+    const sName = `${src?.customName || src?.name || ''}`;
+    if (/\/archives\/\d+/i.test(d.externalUrl) || /吃瓜|黑料|大赛|资讯|社区|论坛/.test(sName)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function sortSourcesBySpeed(list) {
   return [...list].sort((a, b) => {
     const aRank = a.lastCheck?.ok === true ? 0 : (!a.lastCheck ? 1 : 2);
@@ -87,6 +102,7 @@ export async function renderDetail(root, params) {
     trailers: [],
     artwork: { posters: [], backdrops: [], logos: [] },
     recommendations: [],
+    collection: null,
     article: baseItem.article || [],
     comments: baseItem.comments || [],
     tags: baseItem.tags || [],
@@ -167,7 +183,7 @@ export async function renderDetail(root, params) {
       );
     };
 
-    const isPostLike = Boolean(detail.externalUrl || detail.article?.length || detail.comments?.length);
+    const isPostLike = isCommunityPost(detail);
     const hasRichArticle = Array.isArray(detail.article) && detail.article.length > 0;
     const isPostOnly = !hasLines && !loadingDetail && !loadError && isPostLike;
     const cleanPrevNextTitle = (t) => String(t || '').replace(/^(?:上一篇|下一篇)\s*[:：]\s*/i, '').trim();
@@ -320,16 +336,48 @@ export async function renderDetail(root, params) {
           </section>
         ` : '')}
 
+        ${detail.collection?.parts?.length > 1 ? `
+          <section class="detail-section" style="margin-bottom:0;">
+            <div class="detail-section-head">
+              <h2 class="detail-section-title">${escapeHtml(detail.collection.name)} · 共 ${detail.collection.parts.length} 部</h2>
+              <div class="detail-scroll-nav">
+                <button class="detail-scroll-btn" data-scroll-target="collection" data-scroll-dir="-1" aria-label="向左滚动">‹</button>
+                <button class="detail-scroll-btn" data-scroll-target="collection" data-scroll-dir="1" aria-label="向右滚动">›</button>
+              </div>
+            </div>
+            <div class="rail-track" id="detail-track-collection">
+              ${detail.collection.parts.map((part, pIdx) => `
+                <div class="collection-card ${part.isCurrent ? 'is-current' : ''}" data-collection-idx="${pIdx}">
+                  <div class="poster-thumb">
+                    <span class="collection-part-badge">${part.isCurrent ? `第${part.partIndex}部 · 当前` : `第${part.partIndex}部`}</span>
+                    ${part.poster ? `<img src="${escapeAttr(part.poster)}" data-orig-src="${escapeAttr(part.poster)}" loading="lazy" referrerpolicy="no-referrer" alt="" style="width:100%;height:100%;object-fit:cover;" onerror="window.__mhtImgError && window.__mhtImgError(this)" />` : ''}
+                  </div>
+                  <div class="poster-title">${escapeHtml(part.title)}</div>
+                  ${part.year ? `<div class="poster-sub">${escapeHtml(part.year)}</div>` : ''}
+                </div>
+              `).join('')}
+            </div>
+          </section>
+        ` : ''}
+
         ${detail.seasons.length > 0 ? `
           <section class="detail-card">
-            <h2 class="detail-section-title">剧集分季</h2>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+              <h2 class="detail-section-title" style="margin:0;">剧集分季</h2>
+              <button type="button" class="chip-btn" id="detail-match-season" style="height:28px;font-size:12px;">匹配本季片源</button>
+            </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
               ${detail.seasons.map(s => `<button class="chip-btn ${activeSeason === s.seasonNumber ? 'is-active' : ''}" data-season-num="${s.seasonNumber}" style="height:32px;">${escapeHtml(s.name)}</button>`).join('')}
             </div>
             <div style="display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto;">
               ${seasonEpisodes.map(ep => `
-                <div style="display:flex;gap:12px;padding:10px;border-radius:12px;background:var(--bg-surface);">
-                  ${ep.still ? `<img src="${escapeAttr(ep.still)}" referrerpolicy="no-referrer" style="width:128px;height:72px;border-radius:8px;object-fit:cover;flex:0 0 auto;" onerror="this.style.display='none'" />` : ''}
+                <div class="season-ep-card" data-season-ep-num="${ep.episodeNumber}" title="点击匹配或播放第 ${ep.episodeNumber} 集">
+                  ${ep.still ? `
+                    <div class="season-ep-thumb">
+                      <img src="${escapeAttr(ep.still)}" referrerpolicy="no-referrer" onerror="this.parentElement.style.display='none'" />
+                      <div class="season-ep-play">▶</div>
+                    </div>
+                  ` : ''}
                   <div style="min-width:0;flex:1;">
                     <div style="font-size:13.5px;font-weight:700;">${ep.episodeNumber}. ${escapeHtml(ep.name)}</div>
                     <div style="font-size:11.5px;color:var(--text-muted);margin:2px 0;">${escapeHtml(ep.airDate)}</div>
@@ -701,6 +749,47 @@ export async function renderDetail(root, params) {
     root.querySelectorAll('[data-ep-idx]').forEach(btn => {
       btn.addEventListener('click', () => playEpisode(Number(btn.dataset.epIdx)));
     });
+    const findSeasonEpIdx = (epList, epNum) => {
+      if (!Array.isArray(epList) || epList.length === 0) return -1;
+      const idx = epList.findIndex(e => {
+        const m = String(e.title || '').match(/(?:第\s*0*(\d+)\s*[集话期]|(?:EP?|E)\s*0*(\d+)|^0*(\d+)$)/i);
+        return m && Number(m[1] || m[2] || m[3] || 0) === epNum;
+      });
+      if (idx >= 0) return idx;
+      return Math.max(0, Math.min(epNum - 1, epList.length - 1));
+    };
+    const buildSeasonQuery = () => {
+      const base = cleanMediaTitle(detail.title);
+      return (activeSeason && activeSeason > 1) ? `${base} 第${activeSeason}季` : base;
+    };
+    root.querySelectorAll('[data-collection-idx]').forEach(el => {
+      el.addEventListener('click', () => {
+        const part = detail.collection?.parts?.[Number(el.dataset.collectionIdx)];
+        if (part && !part.isCurrent) {
+          pushRoute({ name: 'detail', params: { item: part } });
+        }
+      });
+    });
+    root.querySelector('#detail-match-season')?.addEventListener('click', () => {
+      openFindSourcesModal(detail, applyMountedSource, { initialQuery: buildSeasonQuery() });
+    });
+    root.querySelectorAll('[data-season-ep-num]').forEach(card => {
+      card.addEventListener('click', () => {
+        const epNum = Number(card.dataset.seasonEpNum || 1);
+        if (hasLines && rawEpisodes.length > 0) {
+          const idx = findSeasonEpIdx(rawEpisodes, epNum);
+          if (idx >= 0) playEpisode(idx);
+          return;
+        }
+        showToast(`请选择片源后自动播放第 ${epNum} 集`);
+        openFindSourcesModal(detail, (mounted) => {
+          applyMountedSource(mounted, true, true);
+          const eps = (mounted.lines?.[0]?.episodes) || [];
+          const idx = findSeasonEpIdx(eps, epNum);
+          if (idx >= 0) playEpisode(idx);
+        }, { initialQuery: buildSeasonQuery() });
+      });
+    });
     root.querySelectorAll('[data-season-num]').forEach(btn => {
       btn.addEventListener('click', async () => {
         activeSeason = Number(btn.dataset.seasonNum);
@@ -843,7 +932,7 @@ export async function renderDetail(root, params) {
 
   async function autoFindBestSource() {
     if (manualSourceLocked || detail.lines.length > 0 || detail.isLive || detail.isAudio || detail.isSquare) return;
-    if (detail.externalUrl || detail.article?.length || detail.comments?.length) return;
+    if (isCommunityPost(detail)) return;
     if (!isAlive()) return;
 
     const cacheKey = cleanMediaTitle(detail.title).toLowerCase();
@@ -1039,7 +1128,7 @@ export async function renderDetail(root, params) {
   async function enrichWithTmdb() {
     if (baseItem.sourceId === 'tmdb' || baseItem.isLive || baseItem.isAudio || baseItem.isSquare) return;
     if (baseItem.sourceId === 'builtin_radio' || baseItem.sourceId === 'builtin_podcasts') return;
-    if (detail.externalUrl || detail.article?.length || detail.comments?.length) return;
+    if (isCommunityPost(detail)) return;
     try {
       const query = cleanMediaTitle(detail.title || baseItem.title);
       if (!query) return;
@@ -1078,6 +1167,7 @@ export async function renderDetail(root, params) {
         seasonCount: detail.seasonCount || tmdb.seasonCount || 0,
         episodeCount: detail.episodeCount || tmdb.episodeCount || 0,
         artwork: (detail.artwork?.posters?.length || detail.artwork?.backdrops?.length) ? detail.artwork : tmdb.artwork,
+        collection: detail.collection || tmdb.collection || null,
         recommendations: detail.recommendations?.length ? detail.recommendations : (tmdb.recommendations || []),
         trailers: detail.trailers?.length ? detail.trailers : (tmdb.trailers || []),
         externalUrl: detail.externalUrl || tmdb.externalUrl || ''
@@ -1465,11 +1555,16 @@ function parseVodPlayUrls(fromStr = '', urlStr = '') {
   }));
 }
 
-function openFindSourcesModal(detail, onMountSource, forceRefresh = false) {
+function openFindSourcesModal(detail, onMountSource, forceRefreshOrOpts = false) {
   const modalRoot = document.getElementById('modal-root');
   if (!modalRoot) return;
 
-  const cacheKey = cleanMediaTitle(detail.title).toLowerCase();
+  const opts = (typeof forceRefreshOrOpts === 'object' && forceRefreshOrOpts !== null)
+    ? forceRefreshOrOpts
+    : { forceRefresh: Boolean(forceRefreshOrOpts) };
+  const forceRefresh = Boolean(opts.forceRefresh);
+  const searchQuery = String(opts.initialQuery || detail.title || '').trim();
+  const cacheKey = cleanMediaTitle(searchQuery).toLowerCase();
   const cachedEntry = !forceRefresh ? findSourceCache.get(cacheKey) : null;
   const useCache = cachedEntry && (Date.now() - cachedEntry.ts < 10 * 60 * 1000);
 
@@ -1487,7 +1582,7 @@ function openFindSourcesModal(detail, onMountSource, forceRefresh = false) {
           <button class="sheet-done-btn" id="find-src-close">完成</button>
         </div>
         <div class="sheet-body" id="find-src-body">
-          <div id="find-src-status" style="font-size:12.5px;color:var(--text-secondary);margin-bottom:12px;">${useCache ? '已命中缓存结果 · 点击「刷新」可重新探测' : `正在从 ${totalSources} 个源中搜索《${escapeHtml(detail.title)}》...`}</div>
+          <div id="find-src-status" style="font-size:12.5px;color:var(--text-secondary);margin-bottom:12px;">${useCache ? '已命中缓存结果 · 点击「刷新」可重新探测' : `正在从 ${totalSources} 个源中搜索《${escapeHtml(searchQuery)}》...`}</div>
           <div id="find-src-list"></div>
         </div>
       </div>
@@ -1615,13 +1710,13 @@ function openFindSourcesModal(detail, onMountSource, forceRefresh = false) {
         const t0 = performance.now();
         try {
           const list = await Promise.race([
-            searchJsSource(jsSrc, detail.title, 1),
+            searchJsSource(jsSrc, searchQuery, 1),
             new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000))
           ]);
           const latencyMs = Math.round(performance.now() - t0);
           for (const item of list.slice(0, 4)) {
-            const score = scoreMatchCandidate(detail.title, detail.year, item.title, item.subtitle);
-            if (score > 0 || item.title.toLowerCase().includes(detail.title.toLowerCase())) {
+            const score = scoreMatchCandidate(searchQuery, detail.year, item.title, item.subtitle);
+            if (score > 0 || item.title.toLowerCase().includes(searchQuery.toLowerCase())) {
               matches.push({
                 kind: 'js',
                 score,
@@ -1650,14 +1745,14 @@ function openFindSourcesModal(detail, onMountSource, forceRefresh = false) {
         if (closed) return;
         const t0 = performance.now();
         try {
-          const url = `${vod.url}${vod.url.includes('?') ? '&' : '?'}ac=detail&wd=${encodeURIComponent(detail.title)}`;
+          const url = `${vod.url}${vod.url.includes('?') ? '&' : '?'}ac=detail&wd=${encodeURIComponent(searchQuery)}`;
           const res = await callHost('http.request', { url, method: 'GET', timeoutSec: 6, proxyUrl: state.settings.httpProxy || undefined });
           const latencyMs = Math.round(performance.now() - t0);
           const data = parseVodResponse(res.body);
           for (const v of data.list || []) {
             const lines = parseVodPlayUrls(v.vod_play_from, v.vod_play_url);
-            const score = scoreMatchCandidate(detail.title, detail.year, v.vod_name, v.vod_year);
-            if (score > 0 || (v.vod_name || '').toLowerCase().includes(detail.title.toLowerCase())) {
+            const score = scoreMatchCandidate(searchQuery, detail.year, v.vod_name, v.vod_year);
+            if (score > 0 || (v.vod_name || '').toLowerCase().includes(searchQuery.toLowerCase())) {
               const epCount = lines.reduce((sum, l) => sum + (l.episodes?.length || 0), 0);
               matches.push({
                 kind: 'vod',

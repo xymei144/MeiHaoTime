@@ -11,10 +11,10 @@
     <AssemblyName>MeiHaoTime</AssemblyName>
     <RootNamespace>MeiHaoTime</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.0.5</Version>
-    <FileVersion>1.0.5.0</FileVersion>
+    <Version>1.0.6</Version>
+    <FileVersion>1.0.6.0</FileVersion>
     <Product>莓好时光</Product>
-    <Description>莓好时光 1.0.5 桌面版</Description>
+    <Description>莓好时光 1.0.6 桌面版</Description>
   </PropertyGroup>
 
   <ItemGroup>

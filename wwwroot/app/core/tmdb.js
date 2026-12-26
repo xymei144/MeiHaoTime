@@ -396,10 +396,26 @@ export async function loadTmdbDetail(mediaType, id) {
 
   const baseRecs = (data.recommendations?.results || []).slice(0, 15).map(x => mapTmdbCard(x, mediaType));
   let seriesRecs = [];
+  let collection = null;
   if (data.belongs_to_collection?.id) {
     try {
       const col = await tmdbFetch(`/collection/${data.belongs_to_collection.id}`);
-      seriesRecs = (col.parts || [])
+      const sortedParts = [...(col.parts || [])].sort((a, b) => {
+        const da = a.release_date || '9999-99-99';
+        const db = b.release_date || '9999-99-99';
+        return da.localeCompare(db);
+      });
+      if (sortedParts.length > 1) {
+        collection = {
+          name: col.name || data.belongs_to_collection.name || '系列合集',
+          parts: sortedParts.map((p, idx) => ({
+            ...mapTmdbCard(p, 'movie'),
+            partIndex: idx + 1,
+            isCurrent: String(p.id) === String(data.id)
+          }))
+        };
+      }
+      seriesRecs = sortedParts
         .filter(p => String(p.id) !== String(data.id))
         .map(p => mapTmdbCard(p, 'movie'));
     } catch { }
@@ -414,7 +430,7 @@ export async function loadTmdbDetail(mediaType, id) {
       } catch { }
     }
   }
-  const seenRec = new Set([String(data.id)]);
+  const seenRec = new Set([String(data.id), ...(collection ? collection.parts.map(p => String(p.id)) : [])]);
   const recommendations = [];
   for (const r of [...seriesRecs, ...baseRecs]) {
     if (!seenRec.has(String(r.id))) {
@@ -447,6 +463,7 @@ export async function loadTmdbDetail(mediaType, id) {
     backdrop: data.backdrop_path ? tmdbImgUrl(data.backdrop_path, 'w1280') : '',
     overview: data.overview || '暂无简介',
     cast,
+    collection,
     seasons: (data.seasons || []).filter(s => s.season_number >= 0).map(s => ({
       seasonNumber: s.season_number,
       name: s.name || `第 ${s.season_number} 季`,
