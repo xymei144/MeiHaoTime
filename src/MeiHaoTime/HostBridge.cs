@@ -3145,9 +3145,16 @@ public sealed class HostBridge : IDisposable
         sb.AppendLine("}");
         sb.AppendLine($"$src = '{sourceDir.Replace("'", "''")}'");
         sb.AppendLine($"$dst = '{appDir.Replace("'", "''")}'");
+        sb.AppendLine("$nestedWww = Join-Path $dst 'wwwroot\\wwwroot'");
+        sb.AppendLine("if (Test-Path -LiteralPath $nestedWww) { Remove-Item -LiteralPath $nestedWww -Recurse -Force -ErrorAction SilentlyContinue }");
         sb.AppendLine("Get-ChildItem -LiteralPath $src -Force | Where-Object { $_.Name -ne 'data' } | ForEach-Object {");
         sb.AppendLine("  $destPath = Join-Path $dst $_.Name");
-        sb.AppendLine("  Copy-Item -LiteralPath $_.FullName -Destination $destPath -Recurse -Force");
+        sb.AppendLine("  if ($_.PSIsContainer) {");
+        sb.AppendLine("    if (Test-Path -LiteralPath $destPath) { Remove-Item -LiteralPath $destPath -Recurse -Force -ErrorAction SilentlyContinue }");
+        sb.AppendLine("    Copy-Item -LiteralPath $_.FullName -Destination $destPath -Recurse -Force");
+        sb.AppendLine("  } else {");
+        sb.AppendLine("    Copy-Item -LiteralPath $_.FullName -Destination $destPath -Force");
+        sb.AppendLine("  }");
         sb.AppendLine("}");
         sb.AppendLine("$exe = Join-Path $dst 'MeiHaoTime.exe'");
         sb.AppendLine("Start-Process -FilePath $exe -WorkingDirectory $dst");

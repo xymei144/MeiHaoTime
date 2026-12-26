@@ -257,7 +257,7 @@ export async function renderDetail(root, params) {
                 <span style="display:inline-flex;align-items:center;">${fav ? SVG_HEART_FILLED : SVG_HEART_EMPTY}</span>
                 <span>${fav ? '已收藏' : '收藏'}</span>
               </button>
-              ${hasLines && detail.externalUrl ? `<button class="btn-tonal-pill" id="detail-post-btn">查看原帖</button>` : ''}
+              ${hasLines && isPostLike && detail.externalUrl ? `<button class="btn-tonal-pill" id="detail-post-btn">查看原帖</button>` : ''}
               ${hasLines ? `<button class="btn-tonal-pill" id="detail-find-btn">换片源</button>` : ''}
               ${hasLines && !detail.isLive ? `<button class="btn-tonal-pill" id="detail-dl-btn">↓ 下载</button>` : ''}
               ${detail.trailers?.length > 0 ? `<button class="btn-tonal-pill" id="detail-trailer-btn">预告片</button>` : ''}
