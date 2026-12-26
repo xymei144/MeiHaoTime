@@ -1,7 +1,7 @@
 import { state, notify, toggleFavorite, updateFavoritePreferredSource, isFavorite, findSharedProgress, pushRoute, popRoute } from '../core/state.js';
 import { loadTmdbDetail, loadTmdbSeason, searchTmdb, loadArtworkCache, getCachedArtwork, setCustomArtwork } from '../core/tmdb.js';
 import { loadZhuixinDetail } from '../core/zhuixin.js';
-import { findSourceById, loadJsSourceDetail, resolveJsSourcePlay, searchJsSource, parseVodResponse } from '../core/source-runtime.js';
+import { findSourceById, loadJsSourceDetail, resolveJsSourcePlay, searchJsSource, parseVodResponse, resolveSourceBaseUrlAsync } from '../core/source-runtime.js';
 import { cleanMediaTitle, scoreMatchCandidate, isLikelyTrailer } from '../core/matcher.js';
 import { renderPosterCard, escapeHtml, escapeAttr } from '../components/poster-card.js';
 import { openArtworkViewer } from './artwork-modal.js';
@@ -274,7 +274,11 @@ export async function renderDetail(root, params) {
 
       <div class="detail-body">
         ${loadingDetail && !hasLines ? `<div class="detail-card"><div style="color:var(--text-secondary);font-size:13px;">正在读取详情与选集...</div></div>` : ''}
-        ${!loadingDetail && loadError && !hasLines ? `<div class="detail-card" style="background:rgba(242,109,109,0.12);border-color:rgba(242,109,109,0.25);"><div style="color:var(--accent-danger);font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:10px;"><span>详情加载失败：${escapeHtml(loadError)}</span><button class="chip-btn" id="detail-retry-load" style="height:28px;font-size:12px;">重试</button></div></div>` : ''}
+        ${!loadingDetail && loadError && !hasLines ? (() => {
+          const errSrc = findSourceById(detail.playSourceId || detail.sourceId);
+          const showVerifyBtn = Boolean(errSrc && /(403|401|验证|校验|登录|拒绝|安全|AUTH_REQUIRED|CHALLENGE)/i.test(loadError));
+          return `<div class="detail-card" style="background:rgba(242,109,109,0.12);border-color:rgba(242,109,109,0.25);"><div style="color:var(--accent-danger);font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:10px;"><span>详情加载失败：${escapeHtml(loadError)}</span><div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">${showVerifyBtn ? `<button class="chip-btn" id="detail-verify-web" style="height:28px;font-size:12px;">去网页验证</button>` : ''}<button class="chip-btn" id="detail-retry-load" style="height:28px;font-size:12px;">重试</button></div></div></div>`;
+        })() : ''}
         ${hasLines ? `
           <section class="detail-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
@@ -565,6 +569,30 @@ export async function renderDetail(root, params) {
 
     root.querySelector('#detail-back')?.addEventListener('click', () => popRoute());
     root.querySelector('#detail-retry-load')?.addEventListener('click', () => renderDetail(root, { ...params, forceRefresh: true }));
+    root.querySelector('#detail-verify-web')?.addEventListener('click', async () => {
+      const errSrc = findSourceById(detail.playSourceId || detail.sourceId);
+      if (!errSrc) return;
+      const targetUrl = (/^https?:\/\//i.test(detail.externalUrl || '') ? detail.externalUrl : '') || await resolveSourceBaseUrlAsync(errSrc);
+      if (!targetUrl) {
+        showToast('未解析到该内容源站点地址');
+        return;
+      }
+      const res = await callHost('browser.loginWeb', {
+        url: targetUrl,
+        title: `${errSrc?.name || '内容源'} · 网页验证`,
+        proxyUrl: state.settings.httpProxy || undefined
+      });
+      if (res?.ok) {
+        try {
+          for (let i = localStorage.length - 1; i >= 0; i--) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith(`mht_ss_${errSrc.id}_sess_`)) localStorage.removeItem(k);
+          }
+        } catch { }
+        showToast(`已完成校验并同步 ${res.cookieCount || 0} 条 Cookie，正在重新加载...`);
+        renderDetail(root, { ...params, forceRefresh: true });
+      }
+    });
     root.querySelector('#detail-more')?.addEventListener('click', (e) => {
       e.stopPropagation();
       moreMenuOpen = !moreMenuOpen;

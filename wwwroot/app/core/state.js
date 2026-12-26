@@ -1,7 +1,7 @@
 import { callHost } from './bridge.js';
 
 export const BUILD_INFO = {
-  version: '1.0.8',
+  version: '1.0.9',
   build: '5',
   timestamp: '2026-12-26',
   revision: 'image-decoder-search-fix'
