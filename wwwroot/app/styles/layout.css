@@ -12,9 +12,8 @@
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 68% 58% at 18% 8%, var(--accent-glow), transparent 68%),
-    radial-gradient(ellipse 62% 54% at 86% 24%, var(--accent-glow-2, var(--accent-glow)), transparent 70%),
-    radial-gradient(ellipse 55% 48% at 50% 96%, var(--accent-tint), transparent 72%);
+    radial-gradient(ellipse 56% 42% at 24% 0%, var(--accent-glow), transparent 72%),
+    radial-gradient(ellipse 48% 38% at 88% 12%, var(--accent-glow-2, var(--accent-glow)), transparent 74%);
   transition: opacity 320ms ease, background 420ms ease;
 }
 :root[data-ui-style="pure"] .ambient-bg {
@@ -417,10 +416,28 @@
   color: var(--text-primary);
 }
 .pc-sb-item.is-active {
-  background: var(--accent-tint);
-  color: var(--accent-primary);
-  border-color: var(--accent-border);
+  position: relative;
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text-primary);
+  border-color: rgba(255, 255, 255, 0.08);
   font-weight: 600;
+}
+.pc-sb-item.is-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent-primary);
+}
+.pc-sidebar.is-collapsed .pc-sb-item.is-active::before {
+  display: none;
+}
+:root[data-theme="light"] .pc-sb-item.is-active {
+  background: rgba(15, 23, 42, 0.08);
+  border-color: rgba(15, 23, 42, 0.08);
 }
 .pc-sb-sources-scroll {
   flex: 1;

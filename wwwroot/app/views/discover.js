@@ -1,13 +1,17 @@
-import { state, clearRoutes, pushRoute, notify } from '../core/state.js';
+import { state, clearRoutes, pushRoute, notify, toggleFavorite, isFavorite, saveSettings } from '../core/state.js';
 import { loadTmdbDiscover, loadArtworkCache, getCachedArtwork, enrichArtworkByTitle, saveSourceFallbackArtwork } from '../core/tmdb.js';
 import { loadZhuixinDiscover } from '../core/zhuixin.js';
 import { loadLiveSource } from '../core/m3u.js';
 import { getAllHomeSources, loadJsSourceDiscover, loadJsSourceDetail, loadVodDiscover, invokeJsLogin, getJsSourceMeta, extractSourceBaseUrl, resolveSourceBaseUrlAsync } from '../core/source-runtime.js';
+import { resolveProxyUrlForSource } from '../core/proxy-parser.js';
 import { setActiveSettingsSection } from './settings.js';
 import { formatSourceError } from '../core/diagnostics.js';
-import { callHost, showToast } from '../core/bridge.js';
+import { callHost, onHostEvent, showToast } from '../core/bridge.js';
 import { renderPosterCard, escapeHtml, escapeAttr } from '../components/poster-card.js';
 import { attachNavScrollAutoHide } from '../components/bottom-nav.js';
+import { refreshLiquidGlass, updateLiquidGlassTone } from '../components/liquid-glass.js';
+import { triggerHeartBurst } from '../components/micro-motion.js';
+import { svgIcon } from '../components/icons.js';
 import { openSourceSheet, renderSourceIconHtml } from './source-sheet.js';
 
 const discoverCache = new Map(); // sourceId -> { ts, data }
@@ -196,16 +200,280 @@ function applyCachedArtworkToHeroList(activeSource, data) {
   }
 }
 
+let webViewState = { url: '', title: '', canGoBack: false, canGoForward: false, loading: false, blockedAds: 0, sniffed: null, sourceId: '' };
+let webViewEventsBound = false;
+let currentWebSyncToolbar = null;
+let webSlotResizeObserver = null;
+let webAttachRaf = 0;
+
+export function cleanupEmbeddedWebCinema(stopMedia = false) {
+  if (webAttachRaf) {
+    cancelAnimationFrame(webAttachRaf);
+    webAttachRaf = 0;
+  }
+  if (webSlotResizeObserver) {
+    webSlotResizeObserver.disconnect();
+    webSlotResizeObserver = null;
+  }
+  callHost('webView.hide', { stopMedia }).catch(() => {});
+}
+
+function getPhysicalRect(el) {
+  if (!el || !el.isConnected) return null;
+  const r = el.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  return {
+    x: Math.max(0, Math.round(r.left * dpr)),
+    y: Math.max(0, Math.round(r.top * dpr)),
+    width: Math.max(200, Math.round(r.width * dpr)),
+    height: Math.max(180, Math.round(r.height * dpr))
+  };
+}
+
+const isBlankUrl = (u) => !u || /^about:blank/i.test(String(u).trim());
+
+function renderEmbeddedWebCinema(root, activeSource) {
+  const sameSrc = webViewState.sourceId === activeSource.id;
+  if (!sameSrc) {
+    webViewState = {
+      url: activeSource.data?.url || '',
+      title: activeSource.name || '网页影院',
+      canGoBack: false,
+      canGoForward: false,
+      loading: true,
+      blockedAds: 0,
+      sniffed: null,
+      sourceId: activeSource.id
+    };
+  }
+
+  const syncToolbarDom = () => {
+    const urlEl = root.querySelector('#web-cur-url');
+    const titleEl = root.querySelector('#web-cur-title');
+    const backBtn = root.querySelector('#web-btn-back');
+    const fwdBtn = root.querySelector('#web-btn-fwd');
+    const shieldEl = root.querySelector('#web-shield-badge');
+    const handoffBtn = root.querySelector('#web-btn-handoff');
+    const favBtn = root.querySelector('#web-btn-fav');
+    const proxyBtn = root.querySelector('#web-btn-proxy');
+    const safeUrl = isBlankUrl(webViewState.url) ? (activeSource.data?.url || '') : webViewState.url;
+    if (urlEl) urlEl.textContent = safeUrl;
+    if (titleEl) titleEl.textContent = webViewState.title || activeSource.name || '';
+    if (backBtn) backBtn.disabled = !webViewState.canGoBack;
+    if (fwdBtn) fwdBtn.disabled = !webViewState.canGoForward;
+    if (shieldEl) {
+      shieldEl.style.display = webViewState.blockedAds > 0 ? 'inline-flex' : 'none';
+      shieldEl.textContent = `🛡 已拦截 ${webViewState.blockedAds} 弹窗`;
+    }
+    if (handoffBtn) {
+      handoffBtn.style.display = webViewState.sniffed?.url ? 'inline-flex' : 'none';
+    }
+    if (favBtn) {
+      const favItem = { id: safeUrl, sourceId: activeSource.id };
+      const fav = isFavorite(favItem);
+      favBtn.classList.toggle('is-active', fav);
+      favBtn.innerHTML = `${fav ? svgIcon('heartFill', 13) : svgIcon('heart', 13)}<span>${fav ? '已收藏' : '收藏本页'}</span>`;
+    }
+    if (proxyBtn) {
+      const curMode = state.settings.sidecarProxy?.sourceRules?.[activeSource.id]?.mode || 'inherit';
+      const isDirect = curMode === 'direct';
+      proxyBtn.classList.toggle('is-active', isDirect);
+      proxyBtn.textContent = isDirect ? '直连模式' : '走代理/分流';
+      proxyBtn.title = isDirect ? '当前强制直连（点击切换回代理/分流）' : '当前跟随代理设置（国内站若打不开可点此切直连）';
+    }
+  };
+
+  currentWebSyncToolbar = syncToolbarDom;
+
+  if (!webViewEventsBound) {
+    webViewEventsBound = true;
+    onHostEvent('webView.state', (st) => {
+      if (!st || isBlankUrl(st.url)) return;
+      const prevBase = String(webViewState.url || '').split('#')[0];
+      const nextBase = String(st.url || '').split('#')[0];
+      if (prevBase && nextBase && prevBase !== nextBase) {
+        webViewState.sniffed = null;
+      }
+      webViewState.url = st.url;
+      webViewState.title = st.title || webViewState.title;
+      webViewState.canGoBack = Boolean(st.canGoBack);
+      webViewState.canGoForward = Boolean(st.canGoForward);
+      webViewState.loading = Boolean(st.loading);
+      webViewState.blockedAds = Number(st.blockedAds || 0);
+      currentWebSyncToolbar?.();
+      refreshLiquidGlass();
+    });
+    onHostEvent('webView.sniffed', (sn) => {
+      if (!sn?.url) return;
+      webViewState.sniffed = sn;
+      currentWebSyncToolbar?.();
+      refreshLiquidGlass();
+    });
+  }
+
+  root.innerHTML = `
+    <div class="web-browser-shell">
+      <div class="web-browser-bar" data-lg="web-bar" data-lg-radius="16" data-lg-bezel="14" data-lg-scale="24" data-lg-blur="2">
+        <div class="web-bar-nav">
+          <button type="button" class="circle-icon-btn" id="web-btn-back" title="网页后退" style="width:30px;height:30px;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <button type="button" class="circle-icon-btn" id="web-btn-fwd" title="网页前进" style="width:30px;height:30px;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+          <button type="button" class="circle-icon-btn" id="web-btn-reload" title="刷新网页" style="width:30px;height:30px;">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
+        <div class="web-url-pill" title="当前网页">
+          <span class="web-url-title" id="web-cur-title">${escapeHtml(webViewState.title || activeSource.name)}</span>
+          <span class="web-url-sep">·</span>
+          <span class="web-url-href" id="web-cur-url">${escapeHtml(isBlankUrl(webViewState.url) ? (activeSource.data?.url || '') : webViewState.url)}</span>
+        </div>
+        <div class="web-bar-actions">
+          <span class="web-shield-badge" id="web-shield-badge" style="display:none;"></span>
+          <button type="button" class="btn-tonal-pill" id="web-btn-proxy" style="height:30px;padding:0 11px;font-size:12px;"></button>
+          <button type="button" class="btn-tonal-pill" id="web-btn-fav" style="height:30px;padding:0 11px;font-size:12px;gap:5px;"></button>
+          <button type="button" class="web-handoff-btn" id="web-btn-handoff" style="display:none;" title="已捕获播放直链，点击切换原生 MPV（支持弹幕与超分）">⚡ 切换原生 MPV</button>
+        </div>
+      </div>
+      <div class="web-canvas-slot" id="web-canvas-slot">
+        <div style="color:var(--text-muted);font-size:13px;">正在加载内嵌影院浏览器...</div>
+      </div>
+    </div>
+  `;
+
+  syncToolbarDom();
+  refreshLiquidGlass();
+
+  const slot = root.querySelector('#web-canvas-slot');
+  const attachOrResize = () => {
+    webAttachRaf = 0;
+    if (!slot || !slot.isConnected) return;
+    if (state.tab !== 'discover' || state.route) return;
+    if (document.getElementById('cinema-source-drawer')?.classList.contains('is-open')) return;
+    if (document.querySelector('.modal-overlay, .app-dialog-backdrop')) return;
+    const rect = getPhysicalRect(slot);
+    if (!rect) return;
+    const proxyUrl = resolveProxyUrlForSource(state.settings.sidecarProxy, state.settings.httpProxy, activeSource.id);
+    const targetUrl = isBlankUrl(webViewState.url) ? (activeSource.data?.url || '') : webViewState.url;
+    callHost('webView.attach', { url: targetUrl, rect, proxyUrl }).catch(() => {});
+  };
+
+  window.__mhtWebSlotResize = () => {
+    if (!slot || !slot.isConnected || state.tab !== 'discover' || state.route) return;
+    const rect = getPhysicalRect(root.querySelector('#web-canvas-slot'));
+    if (!rect) return;
+    const proxyUrl = resolveProxyUrlForSource(state.settings.sidecarProxy, state.settings.httpProxy, activeSource.id);
+    callHost('webView.attach', { url: '', rect, proxyUrl }).catch(() => {});
+  };
+
+  if (webAttachRaf) cancelAnimationFrame(webAttachRaf);
+  webAttachRaf = requestAnimationFrame(attachOrResize);
+  if (webSlotResizeObserver) webSlotResizeObserver.disconnect();
+  if (slot && typeof ResizeObserver !== 'undefined') {
+    webSlotResizeObserver = new ResizeObserver(() => {
+      if (!slot.isConnected || state.tab !== 'discover' || state.route) return;
+      if (document.getElementById('cinema-source-drawer')?.classList.contains('is-open')) return;
+      if (document.querySelector('.modal-overlay, .app-dialog-backdrop')) return;
+      const rect = getPhysicalRect(slot);
+      if (rect) callHost('webView.resize', { rect }).catch(() => {});
+    });
+    webSlotResizeObserver.observe(slot);
+  }
+
+  root.querySelector('#web-btn-back')?.addEventListener('click', () => callHost('webView.goBack').catch(() => {}));
+  root.querySelector('#web-btn-fwd')?.addEventListener('click', () => callHost('webView.goForward').catch(() => {}));
+  root.querySelector('#web-btn-reload')?.addEventListener('click', () => {
+    if (isBlankUrl(webViewState.url)) {
+      const slotEl = root.querySelector('#web-canvas-slot');
+      const rect = getPhysicalRect(slotEl);
+      const targetUrl = activeSource.data?.url || '';
+      if (rect && targetUrl) {
+        const proxyUrl = resolveProxyUrlForSource(state.settings.sidecarProxy, state.settings.httpProxy, activeSource.id);
+        callHost('webView.attach', { url: targetUrl, rect, proxyUrl }).catch(() => {});
+      }
+      return;
+    }
+    callHost('webView.reload').catch(() => {});
+  });
+  root.querySelector('#web-btn-proxy')?.addEventListener('click', async () => {
+    const sp = state.settings.sidecarProxy || { enabled: false, sourceRules: {} };
+    const rules = { ...(sp.sourceRules || {}) };
+    const curMode = rules[activeSource.id]?.mode || 'inherit';
+    const nextDirect = curMode !== 'direct';
+    if (nextDirect) rules[activeSource.id] = { mode: 'direct' };
+    else delete rules[activeSource.id];
+    await saveSettings({ sidecarProxy: { ...sp, sourceRules: rules } }, true);
+    webViewState.sniffed = null;
+    syncToolbarDom();
+    showToast(nextDirect ? '已切换为强制直连并重载网页' : '已恢复跟随代理设置并重载网页');
+    const slotEl = root.querySelector('#web-canvas-slot');
+    const rect = getPhysicalRect(slotEl);
+    if (rect) {
+      const proxyUrl = resolveProxyUrlForSource(state.settings.sidecarProxy, state.settings.httpProxy, activeSource.id);
+      const targetUrl = isBlankUrl(webViewState.url) ? (activeSource.data?.url || '') : webViewState.url;
+      callHost('webView.attach', { url: targetUrl, rect, proxyUrl }).catch(() => {});
+    }
+  });
+  root.querySelector('#web-btn-fav')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const curUrl = isBlankUrl(webViewState.url) ? (activeSource.data?.url || '') : webViewState.url;
+    const favItem = {
+      id: curUrl,
+      detailUrl: curUrl,
+      sourceId: activeSource.id,
+      mediaType: 'movie',
+      title: webViewState.title || activeSource.name,
+      poster: activeSource.icon || ''
+    };
+    const added = await toggleFavorite(favItem, true);
+    if (added) triggerHeartBurst(btn);
+    showToast(added ? '已收藏当前网页' : '已取消收藏');
+    syncToolbarDom();
+  refreshLiquidGlass();
+  });
+  root.querySelector('#web-btn-handoff')?.addEventListener('click', () => {
+    const sn = webViewState.sniffed;
+    if (!sn?.url) return;
+    callHost('webView.hide', { stopMedia: true }).catch(() => {});
+    const title = webViewState.title || activeSource.name || '网页视频';
+    const preferredEngine = state.hostPaths?.mpvAvailable
+      ? (state.settings.playerEngine === 'mpv' ? 'mpv' : 'mpv_hw')
+      : 'web';
+    pushRoute({
+      name: 'player',
+      params: {
+        fromWebCinema: true,
+        preferredEngine,
+        item: { id: webViewState.url || sn.url, sourceId: activeSource.id, title, mediaType: 'movie', poster: activeSource.icon || '' },
+        episodes: [{ title, url: sn.url, headers: sn.headers || {} }],
+        episodeIndex: 0
+      }
+    });
+  });
+}
+
 export async function renderDiscover(root, forceRefresh = false) {
   const activeSource = getAllHomeSources().find(s => s.id === state.settings.homeSourceId) || getAllHomeSources()[0];
+  if (activeSource?.group === '网页') {
+    discoverState.sourceId = activeSource.id;
+    renderEmbeddedWebCinema(root, activeSource);
+    return;
+  }
+  cleanupEmbeddedWebCinema(true);
   await Promise.all([loadDiskDiscoverCache(), loadArtworkCache()]);
 
-  const cached = !forceRefresh ? discoverCache.get(activeSource.id) : null;
+  const rawCached = !forceRefresh ? discoverCache.get(activeSource.id) : null;
+  const staleWebCache = activeSource?.group === '网页' && rawCached?.data && ((rawCached.data.categories?.length || 0) <= 1 || (rawCached.data.rails?.length || 0) === 0);
+  const cached = staleWebCache ? null : rawCached;
   if (cached && cached.data && (Date.now() - cached.ts < EXPIRE_MS)) {
     applyCachedArtworkToHeroList(activeSource, cached.data);
+    const sameSrc = discoverState.sourceId === activeSource.id;
+    const heroLen = cached.data?.heroItems?.length || 0;
     discoverState.sourceId = activeSource.id;
     discoverState.data = cached.data;
-    discoverState.heroIndex = 0;
+    discoverState.heroIndex = sameSrc && heroLen > 0 ? Math.max(0, Math.min(discoverState.heroIndex, heroLen - 1)) : 0;
     discoverState.loading = false;
     discoverState.error = null;
     drawDiscover(root, activeSource);
@@ -284,6 +552,7 @@ async function fetchDiscoverForSource(src, opts = {}) {
   }
   if (src.group === 'JS' || (src.data && (src.data.code || src.data.scriptId))) return loadJsSourceDiscover(src.data, opts);
   if (src.group === 'VOD') return loadVodDiscover(src.data);
+  if (src.group === '网页') return loadWebSourceDiscover(src.data);
   if (src.group === '直播') {
     const channels = await loadLiveSource(src.data);
     const groups = [...new Set(channels.map(c => c.group))];
@@ -297,9 +566,191 @@ async function fetchDiscoverForSource(src, opts = {}) {
   return { heroType: 'none', heroItems: [], categories: [], rails: [] };
 }
 
-function renderHeroInner(data, heroIndex) {
+function crossfadeHeroBackdrop(wrap, nextSrc, isPosterFallback) {
+  if (!wrap || !wrap.isConnected || !nextSrc) return;
+  const oldImgs = [...wrap.querySelectorAll('.hero-backdrop-img')];
+  const curActive = oldImgs[oldImgs.length - 1];
+  if (curActive && curActive.dataset.origSrc === nextSrc) {
+    curActive.classList.toggle('is-poster-fallback', Boolean(isPosterFallback));
+    return;
+  }
+
+  const pre = new Image();
+  pre.referrerPolicy = 'no-referrer';
+  const commitCrossfade = () => {
+    if (!wrap.isConnected) return;
+    const newImg = document.createElement('img');
+    newImg.className = `hero-backdrop-img ${isPosterFallback ? 'is-poster-fallback' : ''}`;
+    newImg.src = nextSrc;
+    newImg.dataset.origSrc = nextSrc;
+    newImg.referrerPolicy = 'no-referrer';
+    newImg.alt = '';
+    newImg.draggable = false;
+    newImg.style.opacity = '0';
+    newImg.style.transition = 'opacity 420ms cubic-bezier(0.22, 1, 0.36, 1)';
+    newImg.onload = () => {
+      if (newImg.naturalWidth && newImg.naturalHeight && newImg.naturalWidth < newImg.naturalHeight * 1.15) {
+        newImg.classList.add('is-poster-fallback');
+        wrap.classList.add('is-fallback-mode');
+        wrap.querySelector('.hero-content')?.classList.add('has-poster-inset');
+        const p = wrap.querySelector('.hero-poster-feathered');
+        if (p) p.style.display = '';
+      }
+      window.__mhtUpdateLgTone && window.__mhtUpdateLgTone();
+    };
+    newImg.onerror = () => { window.__mhtImgError && window.__mhtImgError(newImg); };
+
+    if (curActive && curActive.nextSibling) wrap.insertBefore(newImg, curActive.nextSibling);
+    else wrap.prepend(newImg);
+
+    requestAnimationFrame(() => {
+      newImg.style.opacity = '1';
+      window.__mhtUpdateLgTone && window.__mhtUpdateLgTone();
+      setTimeout(() => {
+        oldImgs.forEach(img => { if (img !== newImg && img.isConnected) img.remove(); });
+        window.__mhtUpdateLgTone && window.__mhtUpdateLgTone();
+      }, 440);
+    });
+  };
+  pre.onload = () => {
+    if (typeof pre.decode === 'function') pre.decode().then(commitCrossfade, commitCrossfade);
+    else commitCrossfade();
+  };
+  pre.onerror = commitCrossfade;
+  pre.src = nextSrc;
+}
+
+function updateHeroInPlace(host, data, heroIndex, activeSource, bindHeroEvents) {
+  if (!host) return;
+  const wrap = host.querySelector('.hero-backdrop-wrap');
+  const content = host.querySelector('.hero-content');
+  if (!wrap || !content) {
+    host.innerHTML = renderHeroInner(data, heroIndex, activeSource);
+    bindHeroEvents();
+    refreshLiquidGlass();
+    return;
+  }
+
   const heroItems = data?.heroItems || [];
-  const hero = heroItems[heroIndex] || heroItems[0] || null;
+  const rawHero = heroItems[heroIndex] || heroItems[0] || null;
+  const hero = normalizeHeroItem(rawHero, activeSource);
+  if (!hero) return;
+
+  const bgImg = hero.backdrop || hero.poster || '';
+  const posterImg = hero.poster || hero.backdrop || '';
+  const isPosterFallback = !hero._hasTrueBackdrop && (!hero.backdrop || hero.backdrop === hero.poster || data?.heroType !== 'backdrop');
+
+  wrap.classList.toggle('is-fallback-mode', isPosterFallback);
+  content.classList.toggle('has-poster-inset', isPosterFallback);
+  crossfadeHeroBackdrop(wrap, bgImg, isPosterFallback);
+
+  const feathered = wrap.querySelector('.hero-poster-feathered');
+  if (feathered) {
+    if (posterImg && feathered.dataset.origSrc !== posterImg) {
+      feathered.src = posterImg;
+      feathered.dataset.origSrc = posterImg;
+    }
+    feathered.style.display = isPosterFallback && posterImg ? '' : 'none';
+  }
+
+  const subStr = String(hero.subtitle || '').trim();
+  const yearStr = String(hero.year || '').trim();
+  const genreStr = Array.isArray(hero.genres) ? hero.genres.join(' / ').trim() : '';
+  const metaParts = [
+    yearStr && !subStr.includes(yearStr) ? yearStr : '',
+    genreStr && !subStr.includes(genreStr) ? genreStr : '',
+    subStr
+  ].map(x => String(x || '').trim()).filter(Boolean);
+  const metaText = [...new Set(metaParts)].join(' · ');
+  const rawOverview = String(hero.overview || '').trim();
+  const overviewText = (rawOverview && rawOverview !== metaText && rawOverview !== subStr) ? rawOverview : '';
+
+  const cinemaTheme = state.settings.cinemaTheme || 'appletv';
+  let metaRow = content.querySelector('.hero-meta-row');
+  if (hero.rating || metaText) {
+    if (!metaRow) {
+      metaRow = document.createElement('div');
+      metaRow.className = 'hero-meta-row';
+      content.prepend(metaRow);
+    }
+    metaRow.innerHTML = `
+      ${cinemaTheme === 'netflix' ? `<span class="cinema-nf-kicker">今日热播</span>` : `<span class="cinema-apple-spec">精选推荐</span>`}
+      ${hero.rating ? `<span class="rating-pill"><span style="display:inline-flex;align-items:center;gap:4px;">${svgIcon('star', 11)} ${escapeHtml(hero.rating)}</span></span>` : ''}
+      ${metaText ? `<span>${escapeHtml(metaText)}</span>` : ''}
+    `;
+  } else if (metaRow) {
+    metaRow.remove();
+  }
+
+  const titleStr = String(hero.title || '').trim();
+  const titleLen = titleStr.length;
+  const titleSizeClass = titleLen > 18 ? 'is-long' : (titleLen > 10 ? 'is-medium' : '');
+  const curTitleEl = content.querySelector('.hero-title-text, .hero-logo-img');
+  if (curTitleEl) {
+    if (hero.logoUrl) {
+      if (curTitleEl.tagName === 'IMG') {
+        curTitleEl.src = hero.logoUrl;
+        curTitleEl.alt = hero.title || '';
+      } else {
+        const img = document.createElement('img');
+        img.className = 'hero-logo-img';
+        img.src = hero.logoUrl;
+        img.alt = hero.title || '';
+        img.draggable = false;
+        curTitleEl.replaceWith(img);
+      }
+    } else {
+      if (curTitleEl.tagName === 'DIV') {
+        curTitleEl.className = `hero-title-text ${titleSizeClass}`;
+        curTitleEl.textContent = hero.title || '';
+      } else {
+        const div = document.createElement('div');
+        div.className = `hero-title-text ${titleSizeClass}`;
+        div.textContent = hero.title || '';
+        curTitleEl.replaceWith(div);
+      }
+    }
+  }
+
+  let ovEl = content.querySelector('.hero-overview');
+  if (overviewText) {
+    if (!ovEl) {
+      ovEl = document.createElement('div');
+      ovEl.className = 'hero-overview';
+      const actionsEl = content.querySelector('.cinema-hero-actions');
+      if (actionsEl) content.insertBefore(ovEl, actionsEl);
+      else content.appendChild(ovEl);
+    }
+    ovEl.textContent = overviewText;
+  } else if (ovEl) {
+    ovEl.remove();
+  }
+
+  const favBtn = content.querySelector('#hero-fav-btn');
+  if (favBtn) {
+    const fav = isFavorite(hero);
+    favBtn.classList.toggle('is-fav', fav);
+    favBtn.title = fav ? '取消收藏' : '收藏';
+    favBtn.setAttribute('aria-label', favBtn.title);
+    favBtn.innerHTML = fav ? svgIcon('heartFill', 17) : svgIcon('heart', 17);
+  }
+
+  host.querySelectorAll('#hero-dots .hero-dot').forEach((d, i) => {
+    d.classList.toggle('is-active', i === heroIndex);
+  });
+}
+
+function normalizeHeroItem(hero, activeSource) {
+  if (!hero) return null;
+  const sourceId = hero.sourceId || activeSource?.id || state.settings.homeSourceId || 'tmdb';
+  const id = hero.id || hero.link || hero.title;
+  return { ...hero, sourceId, id };
+}
+
+function renderHeroInner(data, heroIndex, activeSource) {
+  const heroItems = data?.heroItems || [];
+  const rawHero = heroItems[heroIndex] || heroItems[0] || null;
+  const hero = normalizeHeroItem(rawHero, activeSource);
   if (!hero) return '';
 
   const bgImg = hero.backdrop || hero.poster || '';
@@ -322,26 +773,51 @@ function renderHeroInner(data, heroIndex) {
   const titleLen = titleStr.length;
   const titleSizeClass = titleLen > 18 ? 'is-long' : (titleLen > 10 ? 'is-medium' : '');
 
+  const cinemaTheme = state.settings.cinemaTheme || 'appletv';
+  const isCinemaMode = cinemaTheme !== 'classic';
+  const fav = isFavorite(hero);
+
+  const skipEnterAnim = Boolean(window.__mhtRestoringBack);
   return `
-    <section class="hero-immersive-stage" id="hero-open-btn">
-      ${bgImg ? `<div class="hero-ambient-bleed" style="background-image:url('${escapeAttr(bgImg)}')"></div>` : ''}
+    <section class="hero-immersive-stage ${isCinemaMode ? 'is-cinema-fullbleed' : ''}" id="hero-open-btn">
+      ${bgImg && !isCinemaMode ? `<div class="hero-ambient-bleed" style="background-image:url('${escapeAttr(bgImg)}')"></div>` : ''}
       <div class="hero-backdrop-wrap ${isPosterFallback ? 'is-fallback-mode' : ''}">
-        ${bgImg ? `<img class="hero-backdrop-img ${isPosterFallback ? 'is-poster-fallback' : ''}" src="${escapeAttr(bgImg)}" data-orig-src="${escapeAttr(bgImg)}" referrerpolicy="no-referrer" alt="" draggable="false" onload="if(this.naturalWidth&&this.naturalHeight&&this.naturalWidth<this.naturalHeight*1.15){this.classList.add('is-poster-fallback');const w=this.parentElement;w?.classList.add('is-fallback-mode');w?.querySelector('.hero-content')?.classList.add('has-poster-inset');const p=w?.querySelector('.hero-poster-feathered');if(p)p.style.display='';}" onerror="window.__mhtImgError && window.__mhtImgError(this)" />` : ''}
-        <div class="hero-backdrop-fade"></div>
+        ${bgImg ? `<img class="hero-backdrop-img ${isPosterFallback ? 'is-poster-fallback' : ''}" src="${escapeAttr(bgImg)}" data-orig-src="${escapeAttr(bgImg)}" referrerpolicy="no-referrer" alt="" draggable="false" onload="if(this.naturalWidth&&this.naturalHeight&&this.naturalWidth<this.naturalHeight*1.15){this.classList.add('is-poster-fallback');const w=this.parentElement;w?.classList.add('is-fallback-mode');w?.querySelector('.hero-content')?.classList.add('has-poster-inset');const p=w?.querySelector('.hero-poster-feathered');if(p)p.style.display='';}window.__mhtUpdateLgTone&&window.__mhtUpdateLgTone();" onerror="window.__mhtImgError && window.__mhtImgError(this)" />` : ''}
+        ${isCinemaMode ? `<div class="progressive-blur-edge"></div><div class="hero-feather-scrim"></div>` : `<div class="hero-backdrop-fade"></div>`}
         ${posterImg ? `<img class="hero-poster-feathered" style="${isPosterFallback ? '' : 'display:none;'}" src="${escapeAttr(posterImg)}" data-orig-src="${escapeAttr(posterImg)}" referrerpolicy="no-referrer" alt="" draggable="false" onerror="if(window.__mhtImgError&&this.dataset.proxied!=='1'){window.__mhtImgError(this);return;}this.style.display='none'" />` : ''}
-        <div class="hero-content ${isPosterFallback ? 'has-poster-inset' : ''}">
-          ${hero.logoUrl
-            ? `<img class="hero-logo-img" src="${escapeAttr(hero.logoUrl)}" alt="${escapeAttr(hero.title)}" draggable="false" />`
-            : `<div class="hero-title-text ${titleSizeClass}">${escapeHtml(hero.title)}</div>`}
+        <div class="hero-content ${skipEnterAnim ? '' : 'is-hero-entering'} ${isPosterFallback ? 'has-poster-inset' : ''}">
           ${(hero.rating || metaText) ? `
             <div class="hero-meta-row">
-              ${hero.rating ? `<span class="rating-pill">★ ${escapeHtml(hero.rating)}</span>` : ''}
+              ${cinemaTheme === 'netflix' ? `<span class="cinema-nf-kicker">今日热播</span>` : `<span class="cinema-apple-spec">精选推荐</span>`}
+              ${hero.rating ? `<span class="rating-pill"><span style="display:inline-flex;align-items:center;gap:4px;">${svgIcon('star', 11)} ${escapeHtml(hero.rating)}</span></span>` : ''}
               ${metaText ? `<span>${escapeHtml(metaText)}</span>` : ''}
             </div>
           ` : ''}
+          ${hero.logoUrl
+            ? `<img class="hero-logo-img" src="${escapeAttr(hero.logoUrl)}" alt="${escapeAttr(hero.title)}" draggable="false" />`
+            : `<div class="hero-title-text ${titleSizeClass}">${escapeHtml(hero.title)}</div>`}
           ${overviewText ? `<div class="hero-overview">${escapeHtml(overviewText)}</div>` : ''}
+          ${isCinemaMode ? `
+            <div class="cinema-hero-actions">
+              <button type="button" class="cinema-btn-play" id="hero-play-btn">
+                ${svgIcon('playFill', 13)}
+                <span>立即播放</span>
+              </button>
+              <button type="button" class="cinema-btn-glass" id="hero-detail-btn" data-lg="hero-detail" data-lg-radius="999" data-lg-bezel="14" data-lg-scale="24" data-lg-blur="2">
+                ${svgIcon('info', 14)}
+                <span>查看详情</span>
+              </button>
+              <button type="button" class="glass-icon-btn ${fav ? 'is-fav' : ''}" id="hero-fav-btn" data-lg="hero-fav" data-lg-radius="999" data-lg-bezel="12" data-lg-scale="22" data-lg-blur="2" title="${fav ? '取消收藏' : '收藏'}" aria-label="${fav ? '取消收藏' : '收藏'}">${fav ? svgIcon('heartFill', 17) : svgIcon('heart', 17)}</button>
+            </div>
+          ` : ''}
         </div>
         ${heroItems.length > 1 ? `
+          <button type="button" class="hero-nav-arrow is-prev" id="hero-prev-btn" aria-label="上一张海报" title="上一张">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <button type="button" class="hero-nav-arrow is-next" id="hero-next-btn" aria-label="下一张海报" title="下一张">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
           <div class="hero-dots" id="hero-dots">
             ${heroItems.map((_, i) => `<span class="hero-dot ${i === heroIndex ? 'is-active' : ''}" data-dot="${i}"></span>`).join('')}
           </div>
@@ -432,7 +908,8 @@ function drawDiscover(root, activeSource) {
   }
 
   const data = discoverState.data;
-  const suppressHero = isLiveSource(activeSource, data);
+  const cinemaTheme = state.settings.cinemaTheme || 'appletv';
+  const suppressHero = isLiveSource(activeSource, data) || cinemaTheme === 'plex';
   const heroItems = suppressHero ? [] : (data?.heroItems || []);
 
   const chipsHtml = (data?.categories || []).length > 0 ? `
@@ -441,26 +918,62 @@ function drawDiscover(root, activeSource) {
     </div>
   ` : '';
 
+  const navLayout = state.settings.navLayout || ((cinemaTheme === 'appletv' || cinemaTheme === 'netflix') ? 'topbar' : 'sidebar');
+  const useTopCinemaNav = navLayout === 'topbar';
+
   const allCards = [];
-  const railsHtml = (data?.rails || []).map((rail, rIdx) => `
-    <section class="rail-section">
-      <div class="rail-header">
-        <h2 class="rail-title">${escapeHtml(rail.title)}</h2>
-        <button class="rail-more-btn" data-rail-more="${rIdx}">更多 ›</button>
-      </div>
-      <div class="rail-track-wrap">
-        <button type="button" class="rail-nav-btn is-prev is-hidden" aria-label="向左滚动">‹</button>
-        <div class="rail-track">
-          ${rail.items.map(item => {
-            const idx = allCards.length;
-            allCards.push(item);
-            return renderPosterCard(suppressHero ? { ...item, isLive: true } : item, idx);
-          }).join('')}
+  const railsHtml = (data?.rails || []).map((rail, rIdx) => {
+    const isFirstStandardRail = !suppressHero && rIdx === 0 && (rail.items || []).length >= 3;
+    const hasWideArt = isFirstStandardRail && rail.items.slice(0, 4).some(it => it.backdrop && it.backdrop !== it.poster);
+
+    let trackHtml = '';
+    if (cinemaTheme === 'netflix' && isFirstStandardRail) {
+      trackHtml = rail.items.slice(0, 10).map((item, rank) => {
+        const idx = allCards.length;
+        allCards.push(item);
+        return `<div class="nf-top10-slot"><span class="nf-top10-digit">${rank + 1}</span>${renderPosterCard(item, idx)}</div>`;
+      }).join('');
+    } else if (cinemaTheme === 'appletv' && isFirstStandardRail && hasWideArt) {
+      trackHtml = rail.items.map(item => {
+        const idx = allCards.length;
+        allCards.push(item);
+        const wideImg = item.backdrop || item.poster || '';
+        const sub = [item.year, item.rating ? `★ ${item.rating}` : '', item.subtitle].filter(Boolean).join(' · ');
+        return `
+          <button class="apple-wide-card" data-card-idx="${idx}" title="${escapeAttr(item.title || '')}">
+            <div class="apple-wide-thumb">
+              ${wideImg ? `<img src="${escapeAttr(wideImg)}" data-orig-src="${escapeAttr(wideImg)}" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="window.__mhtImgError?.(this)" />` : ''}
+              <div class="img-fallback-box" style="${wideImg ? 'display:none;' : ''}"><span>${escapeHtml((item.title || '?').slice(0, 1))}</span></div>
+            </div>
+            <div class="apple-wide-title">${escapeHtml(item.title || '')}</div>
+            ${sub ? `<div class="apple-wide-sub">${escapeHtml(sub)}</div>` : ''}
+          </button>
+        `;
+      }).join('');
+    } else {
+      trackHtml = rail.items.map(item => {
+        const idx = allCards.length;
+        allCards.push(item);
+        return renderPosterCard(suppressHero ? { ...item, isLive: true } : item, idx);
+      }).join('');
+    }
+
+    return `
+      <section class="rail-section ${cinemaTheme === 'netflix' && isFirstStandardRail ? 'is-nf-top10-rail' : ''}">
+        <div class="rail-header">
+          <h2 class="rail-title">${cinemaTheme === 'netflix' && isFirstStandardRail ? `今日 TOP 10 · ${escapeHtml(rail.title)}` : escapeHtml(rail.title)}</h2>
+          <button class="rail-more-btn" data-rail-more="${rIdx}">更多 ›</button>
         </div>
-        <button type="button" class="rail-nav-btn is-next is-hidden" aria-label="向右滚动">›</button>
-      </div>
-    </section>
-  `).join('');
+        <div class="rail-track-wrap">
+          <button type="button" class="rail-nav-btn is-prev is-hidden" aria-label="向左滚动">‹</button>
+          <div class="rail-track">
+            ${trackHtml}
+          </div>
+          <button type="button" class="rail-nav-btn is-next is-hidden" aria-label="向右滚动">›</button>
+        </div>
+      </section>
+    `;
+  }).join('');
 
   const jsMeta = activeSource?.data ? jsMetaCache.get(activeSource.id) : null;
   if (activeSource?.group === 'JS' && activeSource?.data && !jsMeta && !jsMetaCache.has(`__pending:${activeSource.id}`)) {
@@ -496,27 +1009,29 @@ function drawDiscover(root, activeSource) {
   const hasHero = heroItems.length > 0;
   document.getElementById('app')?.classList.toggle('is-win-over-hero', hasHero);
   root.innerHTML = `
-    <div class="discover-topbar ${hasHero ? 'is-over-hero' : ''}" id="discover-topbar">
-      <button class="source-pill" id="btn-source-switcher">
-        <span class="source-badge-icon">${renderSourceIconHtml(activeSource, 20)}</span>
-        <span>${escapeHtml(activeSource.name)}</span>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
-      </button>
-      <div class="discover-topbar-actions">
-        <form class="topbar-search-pill" id="discover-search-form">
-          <button type="submit" style="background:none;border:none;color:inherit;display:inline-flex;align-items:center;padding:0;cursor:pointer;" title="搜索" aria-label="搜索">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          </button>
-          <input id="discover-search-input" class="topbar-search-input" type="text" autocomplete="off" placeholder="在「${escapeAttr(activeSource.name)}」中搜索..." />
-        </form>
-        <button class="topbar-icon-btn" id="btn-refresh-discover" title="刷新当前源" aria-label="刷新当前源">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+    ${useTopCinemaNav ? '' : `
+      <div class="discover-topbar ${hasHero ? 'is-over-hero' : ''}" id="discover-topbar">
+        <button class="source-pill" id="btn-source-switcher">
+          <span class="source-badge-icon">${renderSourceIconHtml(activeSource, 20)}</span>
+          <span>${escapeHtml(activeSource.name)}</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
         </button>
-        <span class="topbar-win-divider" aria-hidden="true"></span>
+        <div class="discover-topbar-actions">
+          <form class="topbar-search-pill" id="discover-search-form">
+            <button type="submit" style="background:none;border:none;color:inherit;display:inline-flex;align-items:center;padding:0;cursor:pointer;" title="搜索" aria-label="搜索">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            </button>
+            <input id="discover-search-input" class="topbar-search-input" type="text" autocomplete="off" placeholder="在「${escapeAttr(activeSource.name)}」中搜索..." />
+          </form>
+          <button class="topbar-icon-btn" id="btn-refresh-discover" title="刷新当前源" aria-label="刷新当前源">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+          <span class="topbar-win-divider" aria-hidden="true"></span>
+        </div>
       </div>
-    </div>
+    `}
 
-    <div id="hero-host">${suppressHero ? '' : renderHeroInner(data, discoverState.heroIndex)}</div>
+    <div id="hero-host" class="${(useTopCinemaNav && !hasHero) ? 'no-hero-top-pad' : ''}">${suppressHero ? '' : renderHeroInner(data, discoverState.heroIndex, activeSource)}</div>
     ${loginBannerHtml}
     ${chipsHtml}
     ${(() => {
@@ -543,7 +1058,8 @@ function drawDiscover(root, activeSource) {
                 return `
                   <button class="cw-card" data-cw-idx="${idx}" title="${escapeHtml(h.title || '')}">
                     <div class="cw-thumb">
-                      ${img ? `<img src="${escapeHtml(img)}" loading="lazy" alt="" onerror="window.__mhtImgError?.(this)" />` : ''}
+                      ${img ? `<img src="${escapeAttr(img)}" data-orig-src="${escapeAttr(img)}" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="window.__mhtImgError?.(this)" />` : ''}
+                      <div class="img-fallback-box" style="${img ? 'display:none;' : ''}"><span>${escapeHtml((h.title || '?').slice(0, 1))}</span></div>
                       <div class="cw-play-badge">▶</div>
                       <div class="cw-progress"><span style="width:${pct}%"></span></div>
                     </div>
@@ -560,7 +1076,7 @@ function drawDiscover(root, activeSource) {
     })()}
     ${discoverState.loading ? `<div class="empty-state"><div class="empty-title">正在加载 ${escapeHtml(activeSource.name)}...</div></div>` : ''}
     ${discoverState.error ? (() => {
-      const needsVerify = activeSource?.group === 'JS' && /上一轮自动验证未完成|安全校验|登录|AUTH_REQUIRED|INTERACTION_REQUIRED|验证|超时/i.test(discoverState.error);
+      const needsVerify = activeSource?.group === '网页' || (activeSource?.group === 'JS' && /上一轮自动验证未完成|安全校验|登录|AUTH_REQUIRED|INTERACTION_REQUIRED|验证|超时/i.test(discoverState.error));
       return `<div class="empty-state">
         <div class="empty-title">加载失败</div>
         <div class="empty-sub">${escapeHtml(discoverState.error)}</div>
@@ -642,8 +1158,7 @@ function drawDiscover(root, activeSource) {
     discoverState.heroIndex = ((nextIndex % heroItems.length) + heroItems.length) % heroItems.length;
     const host = root.querySelector('#hero-host');
     if (host) {
-      host.innerHTML = renderHeroInner(data, discoverState.heroIndex);
-      bindHeroEvents();
+      updateHeroInPlace(host, data, discoverState.heroIndex, activeSource, bindHeroEvents);
     }
     const cur = heroItems[discoverState.heroIndex];
     if (cur && !cur._hasTrueBackdrop && activeSource.id !== 'tmdb') {
@@ -652,10 +1167,7 @@ function drawDiscover(root, activeSource) {
         probeCurrentHeroDetailFallback(activeSource, cur, () => {
           if (state.tab === 'discover' && !state.route && discoverState.sourceId === activeSource.id) {
             const h = root.querySelector('#hero-host');
-            if (h) {
-              h.innerHTML = renderHeroInner(data, discoverState.heroIndex);
-              bindHeroEvents();
-            }
+            if (h) updateHeroInPlace(h, data, discoverState.heroIndex, activeSource, bindHeroEvents);
           }
         });
       }
@@ -680,14 +1192,43 @@ function drawDiscover(root, activeSource) {
   }
 
   const bindHeroEvents = () => {
-    const hero = heroItems[discoverState.heroIndex] || heroItems[0] || null;
+    const rawHero = heroItems[discoverState.heroIndex] || heroItems[0] || null;
+    const hero = normalizeHeroItem(rawHero, activeSource);
     if (hero) {
+      root.querySelector('#hero-play-btn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openItem(hero);
+      });
+      root.querySelector('#hero-detail-btn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openItem(hero);
+      });
+      const favBtn = root.querySelector('#hero-fav-btn');
+      favBtn?.addEventListener('pointerdown', (e) => e.stopPropagation());
+      favBtn?.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const added = await toggleFavorite(hero, true);
+        favBtn.innerHTML = added ? svgIcon('heartFill', 17) : svgIcon('heart', 17);
+        favBtn.classList.toggle('is-fav', added);
+        favBtn.title = added ? '取消收藏' : '收藏';
+        favBtn.setAttribute('aria-label', added ? '取消收藏' : '收藏');
+        if (added) triggerHeartBurst(favBtn);
+        showToast(added ? '已加入收藏' : '已取消收藏');
+      });
       root.querySelector('#hero-open-btn')?.addEventListener('click', (e) => {
         if (Date.now() < suppressHeroClickUntil) return;
-        if (e.target.closest('[data-dot]')) return;
+        if (e.target.closest('[data-dot]') || e.target.closest('.cinema-hero-actions') || e.target.closest('.hero-nav-arrow')) return;
         openItem(hero);
       });
     }
+    root.querySelector('#hero-prev-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      goHero(discoverState.heroIndex - 1, true);
+    });
+    root.querySelector('#hero-next-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      goHero(discoverState.heroIndex + 1, true);
+    });
     root.querySelectorAll('[data-dot]').forEach(dot => {
       dot.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -702,17 +1243,19 @@ function drawDiscover(root, activeSource) {
       let tracking = false;
       swipeEl.addEventListener('pointerdown', (e) => {
         if (e.button !== 0 && e.pointerType === 'mouse') return;
-        if (e.target.closest('[data-dot]')) return;
+        if (e.target.closest('button, [data-dot], .cinema-hero-actions, .hero-nav-arrow')) return;
         tracking = true;
         startX = e.clientX;
         startY = e.clientY;
+        try { swipeEl.setPointerCapture?.(e.pointerId); } catch { }
       });
       const finishSwipe = (e) => {
         if (!tracking) return;
         tracking = false;
+        try { if (swipeEl.hasPointerCapture?.(e.pointerId)) swipeEl.releasePointerCapture(e.pointerId); } catch { }
         const dx = e.clientX - startX;
         const dy = e.clientY - startY;
-        if (Math.abs(dx) >= 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.15) {
           suppressHeroClickUntil = Date.now() + 280;
           goHero(discoverState.heroIndex + (dx < 0 ? 1 : -1), true);
         }
@@ -722,13 +1265,13 @@ function drawDiscover(root, activeSource) {
     }
   };
   bindHeroEvents();
+  refreshLiquidGlass();
   startHeroTimer();
   startHeroBackgroundEnrich(root, activeSource, data, suppressHero, () => {
     if (state.tab !== 'discover' || state.route || discoverState.sourceId !== activeSource.id) return;
     const host = root.querySelector('#hero-host');
     if (host && !suppressHero) {
-      host.innerHTML = renderHeroInner(data, discoverState.heroIndex);
-      bindHeroEvents();
+      updateHeroInPlace(host, data, discoverState.heroIndex, activeSource, bindHeroEvents);
     }
   });
 
@@ -765,7 +1308,9 @@ function drawDiscover(root, activeSource) {
     notify();
   });
   root.querySelector('#btn-verify-discover')?.addEventListener('click', async () => {
-    const verifyUrl = await resolveSourceBaseUrlAsync(activeSource.data);
+    const verifyUrl = activeSource?.group === '网页'
+      ? activeSource.data?.url
+      : await resolveSourceBaseUrlAsync(activeSource.data);
     if (!verifyUrl) {
       showToast('未解析到该内容源站点地址');
       return;
@@ -824,18 +1369,108 @@ function drawDiscover(root, activeSource) {
 
   bindHorizontalRailControls(root);
 
-  root.querySelectorAll('.poster-card').forEach(cardEl => {
+  root.querySelectorAll('.poster-card, .apple-wide-card').forEach(cardEl => {
     cardEl.addEventListener('click', () => {
       const item = allCards[Number(cardEl.dataset.cardIdx)];
       if (item) openItem(item, activeSource, allCards);
     });
   });
 
+  if (cinemaTheme === 'netflix') {
+    let nfPortal = null;
+    let nfShowTimer = null;
+    let nfHideTimer = null;
+    const closeNfPortal = () => {
+      clearTimeout(nfShowTimer);
+      if (!nfPortal) return;
+      const el = nfPortal;
+      nfPortal = null;
+      el.classList.remove('is-open');
+      setTimeout(() => el.remove(), 180);
+    };
+    root.addEventListener('scroll', closeNfPortal, { passive: true });
+    root.querySelectorAll('.poster-card').forEach(cardEl => {
+      const item = allCards[Number(cardEl.dataset.cardIdx)];
+      if (!item) return;
+      cardEl.addEventListener('mouseenter', () => {
+        clearTimeout(nfHideTimer);
+        clearTimeout(nfShowTimer);
+        nfShowTimer = setTimeout(() => {
+          closeNfPortal();
+          const rect = cardEl.getBoundingClientRect();
+          if (rect.width < 60) return;
+          const portalW = Math.max(220, Math.round(rect.width * 1.15));
+          const left = Math.max(16, Math.min(rect.left - (portalW - rect.width) / 2, window.innerWidth - portalW - 22));
+          const top = Math.max(70, Math.min(rect.top - 10, window.innerHeight - 240));
+          const el = document.createElement('div');
+          el.className = 'nf-hover-portal';
+          el.style.left = `${left}px`;
+          el.style.top = `${top}px`;
+          el.style.width = `${portalW}px`;
+          const img = item.backdrop || item.poster || '';
+          const meta = [item.year, item.rating ? `★ ${item.rating}` : '', item.subtitle].filter(Boolean).join(' · ') || '高清资源';
+          el.innerHTML = `
+            <div class="nf-hover-portal-thumb">
+              ${img ? `<img src="${escapeAttr(img)}" referrerpolicy="no-referrer" alt="" />` : ''}
+            </div>
+            <div class="nf-hover-portal-body">
+              <div class="nf-hover-portal-actions">
+                <button type="button" class="nf-hover-portal-btn is-play" data-nfp-play title="播放">${svgIcon('playFill', 11)}</button>
+                <button type="button" class="nf-hover-portal-btn" data-nfp-detail style="margin-left:auto;" title="详情">${svgIcon('info', 12)}</button>
+              </div>
+              <div class="nf-hover-portal-title">${escapeHtml(item.title || '')}</div>
+              <div class="nf-hover-portal-meta">${escapeHtml(meta)}</div>
+            </div>
+          `;
+          document.body.appendChild(el);
+          nfPortal = el;
+          requestAnimationFrame(() => el.classList.add('is-open'));
+          el.addEventListener('mouseenter', () => clearTimeout(nfHideTimer));
+          el.addEventListener('mouseleave', () => { nfHideTimer = setTimeout(closeNfPortal, 120); });
+          el.querySelector('[data-nfp-play]')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            closeNfPortal();
+            openItem(item, activeSource, allCards);
+          });
+          el.querySelector('[data-nfp-detail]')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            closeNfPortal();
+            openItem(item, activeSource, allCards);
+          });
+        }, 200);
+      });
+      cardEl.addEventListener('mouseleave', () => {
+        clearTimeout(nfShowTimer);
+        nfHideTimer = setTimeout(closeNfPortal, 120);
+      });
+    });
+  }
+
+  const buildMoreFilters = () => {
+    if (Array.isArray(data?.filters) && data.filters.length > 0) return data.filters;
+    const cats = Array.isArray(data?.categories) ? data.categories : [];
+    if (cats.length > 1) {
+      return [{
+        name: 'catId',
+        title: '分类',
+        value: cats[0].id,
+        enumOptions: cats.map(c => ({ value: c.id, title: c.label }))
+      }];
+    }
+    return [];
+  };
+
   root.querySelectorAll('[data-cat-id]').forEach(btn => {
     btn.addEventListener('click', () => {
       pushRoute({
         name: 'more',
-        params: { source: activeSource, catId: btn.dataset.catId, title: btn.dataset.catLabel, filterKey: btn.dataset.filterKey || '', filters: data?.filters || [] }
+        params: {
+          source: activeSource,
+          catId: btn.dataset.catId,
+          title: btn.dataset.catLabel,
+          filterKey: btn.dataset.filterKey || (Array.isArray(data?.filters) && data.filters.length > 0 ? '' : 'catId'),
+          filters: buildMoreFilters()
+        }
       });
     });
   });
@@ -846,7 +1481,14 @@ function drawDiscover(root, activeSource) {
       if (!rail) return;
       pushRoute({
         name: 'more',
-        params: { source: activeSource, catId: rail.id, title: rail.title, filterKey: rail.filterKey || '', filters: data?.filters || [], presetItems: rail.items }
+        params: {
+          source: activeSource,
+          catId: rail.id,
+          title: rail.title,
+          filterKey: rail.filterKey || (Array.isArray(data?.filters) && data.filters.length > 0 ? '' : 'catId'),
+          filters: buildMoreFilters(),
+          presetItems: rail.items
+        }
       });
     });
   });
@@ -867,13 +1509,20 @@ function bindHorizontalRailControls(container) {
       if (nextBtn) nextBtn.classList.toggle('is-hidden', !canScroll || track.scrollLeft >= maxScroll - 2);
     };
 
+    const stopDragPropagation = (e) => e.stopPropagation();
+    prevBtn?.addEventListener('pointerdown', stopDragPropagation);
+    prevBtn?.addEventListener('mousedown', stopDragPropagation);
+    nextBtn?.addEventListener('pointerdown', stopDragPropagation);
+    nextBtn?.addEventListener('mousedown', stopDragPropagation);
     prevBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
       track.scrollBy({ left: -Math.max(320, track.clientWidth * 0.82), behavior: 'smooth' });
+      setTimeout(updateNav, 280);
     });
     nextBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
       track.scrollBy({ left: Math.max(320, track.clientWidth * 0.82), behavior: 'smooth' });
+      setTimeout(updateNav, 280);
     });
 
     track.addEventListener('scroll', updateNav, { passive: true });

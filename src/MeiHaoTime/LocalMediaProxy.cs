@@ -12,6 +12,7 @@ namespace MeiHaoTime;
 public sealed class LocalMediaProxy : IDisposable
 {
     private readonly StoragePaths _paths;
+    private readonly ProxyCoreManager? _proxyCore;
     private readonly HttpListener _listener = new();
     private readonly HttpClient _http;
     private readonly HttpClient _streamHttp;
@@ -27,9 +28,10 @@ public sealed class LocalMediaProxy : IDisposable
     public int Port { get; }
     public string BaseUrl => $"http://127.0.0.1:{Port}";
 
-    public LocalMediaProxy(StoragePaths paths)
+    public LocalMediaProxy(StoragePaths paths, ProxyCoreManager? proxyCore = null)
     {
         _paths = paths;
+        _proxyCore = proxyCore;
         _iconCacheDir = Path.Combine(_paths.DataRoot, "icon-cache");
         Directory.CreateDirectory(_iconCacheDir);
         Port = FindFreePort();
@@ -405,6 +407,8 @@ public sealed class LocalMediaProxy : IDisposable
 
     private async Task<string?> GetLocalProxyAsync()
     {
+        var sidecarUrl = _proxyCore?.ActiveProxyUrl;
+        if (!string.IsNullOrWhiteSpace(sidecarUrl)) return sidecarUrl;
         if ((DateTime.UtcNow - _proxyCheckedAt).TotalSeconds < 60) return _proxyUrl;
         string? found = null;
         try
@@ -463,6 +467,7 @@ public sealed class LocalMediaProxy : IDisposable
 
         var headersJson = query["headers"];
         var decodeB64 = query["decode"];
+        var forceDirect = query["direct"] == "1";
         var isIconCache = string.Equals(query["cache"], "icon", StringComparison.OrdinalIgnoreCase);
         string? iconBinPath = null;
         string? iconMetaPath = null;
@@ -523,15 +528,27 @@ public sealed class LocalMediaProxy : IDisposable
         HttpResponseMessage? upstream = null;
         try
         {
-            try
+            var sidecarUrl = _proxyCore?.ActiveProxyUrl;
+            var forceSidecar = !forceDirect && !string.IsNullOrWhiteSpace(sidecarUrl) && string.Equals(_proxyCore?.RoutingMode, "global", StringComparison.OrdinalIgnoreCase);
+            if (forceSidecar)
             {
+                var pClient = GetOrCreateProxyClient(sidecarUrl!);
                 using var msg = BuildMsg();
                 using var headCts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-                upstream = await _streamHttp.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, headCts.Token).ConfigureAwait(false);
+                upstream = await pClient.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, headCts.Token).ConfigureAwait(false);
             }
-            catch { }
+            else
+            {
+                try
+                {
+                    using var msg = BuildMsg();
+                    using var headCts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                    upstream = await _streamHttp.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, headCts.Token).ConfigureAwait(false);
+                }
+                catch { }
+            }
 
-            if (upstream == null || (!upstream.IsSuccessStatusCode && upstream.StatusCode != HttpStatusCode.NotFound))
+            if (!forceDirect && (upstream == null || (!upstream.IsSuccessStatusCode && upstream.StatusCode != HttpStatusCode.NotFound)))
             {
                 var lp = await GetLocalProxyAsync().ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(lp))
@@ -574,7 +591,7 @@ public sealed class LocalMediaProxy : IDisposable
                 var effectiveUrl = upstream.RequestMessage?.RequestUri?.ToString() ?? targetUrl;
                 var text = await upstream.Content.ReadAsStringAsync().ConfigureAwait(false);
                 var adFilter = query["adFilter"] == "1";
-                var rewritten = RewriteM3u8(text, effectiveUrl, headersJson, adFilter);
+                var rewritten = RewriteM3u8(text, effectiveUrl, headersJson, adFilter, forceDirect);
                 var buf = Encoding.UTF8.GetBytes(rewritten);
                 res.Headers["Cache-Control"] = "no-store, no-cache";
                 res.ContentType = "application/vnd.apple.mpegurl; charset=utf-8";
@@ -632,12 +649,13 @@ public sealed class LocalMediaProxy : IDisposable
         }
     }
 
-    private string RewriteM3u8(string content, string baseUrl, string? headersJson, bool adFilter = false)
+    private string RewriteM3u8(string content, string baseUrl, string? headersJson, bool adFilter = false, bool forceDirect = false)
     {
         if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var baseUri))
             return content;
 
         var hdrPart = string.IsNullOrWhiteSpace(headersJson) ? "" : $"&headers={Uri.EscapeDataString(headersJson)}";
+        if (forceDirect) hdrPart += "&direct=1";
         var lines = content.Replace("\r\n", "\n").Split('\n');
         var sb = new StringBuilder();
         bool inDiscontinuityBlock = false;

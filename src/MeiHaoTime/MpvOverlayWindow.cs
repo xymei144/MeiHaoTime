@@ -115,7 +115,35 @@ public sealed class MpvOverlayWindow : Wpf.Window
     private readonly WpfControls.Button _fullBtn;
     private readonly WpfMedia.TranslateTransform _topHudTrans = new();
     private readonly WpfMedia.TranslateTransform _bottomHudTrans = new();
+    private readonly WpfMedia.ScaleTransform _bottomHudScale = new(1, 1);
     private readonly WpfMedia.TranslateTransform _drawerTrans = new();
+    private readonly WpfMedia.ScaleTransform _drawerScale = new(1, 1);
+    private readonly WpfMedia.ScaleTransform _osdScale = new(1, 1);
+    private readonly WpfMedia.TranslateTransform _drawerContentTrans = new();
+    private readonly WpfControls.Border _seekRailBg;
+    private readonly WpfControls.Border _volRailBg;
+    private readonly WpfMedia.ScaleTransform _seekThumbScale = new(1, 1);
+    private readonly WpfMedia.ScaleTransform _volThumbScale = new(1, 1);
+    private readonly WpfControls.TextBlock _volPctText;
+    private readonly WpfControls.Border _topTitlePill;
+    private readonly WpfControls.Border _winBtnsPill;
+    private readonly List<(WpfControls.Button Btn, double AppleRadius, WpfMedia.Brush HoverBg)> _themedButtons = new();
+    private readonly List<(WpfControls.Button Btn, bool IsClose)> _themedWinButtons = new();
+    private readonly List<(WpfControls.Border Border, double AppleRadius, double NetflixRadius)> _themedBorders = new();
+
+    private double ThemeRadius(double appleRadius, double netflixRadius = 6) => _cinemaTheme == "netflix" ? netflixRadius : appleRadius;
+
+    private WpfControls.Button RegisterThemedBtn(WpfControls.Button btn, double appleRadius, WpfMedia.Brush hoverBg)
+    {
+        _themedButtons.Add((btn, appleRadius, hoverBg));
+        return btn;
+    }
+
+    private WpfControls.Border RegisterThemedBorder(WpfControls.Border bd, double appleRadius, double netflixRadius = 6)
+    {
+        _themedBorders.Add((bd, appleRadius, netflixRadius));
+        return bd;
+    }
 
     private readonly WpfPrimitives.Popup _listPopup;
     private readonly WpfControls.StackPanel _listPanel;
@@ -230,6 +258,14 @@ public sealed class MpvOverlayWindow : Wpf.Window
     private int _danmakuOffsetSec;
     private int _danmakuCount;
     private string _openListTag = "";
+    private string _cinemaTheme = "appletv";
+    private bool _isPureTheme;
+    private bool _drawerRightReserved;
+    private string _appliedTheme = "";
+    private bool _appliedPure;
+    private double _appliedRightPad = -1;
+    private int _mpvEpRangeIdx = -1;
+    private int _mpvEpTotal;
 
     private List<(int Index, string Name, bool Selected)> _streams = new();
     private List<(string Id, string Label, bool Selected)> _audioTracks = new();
@@ -340,34 +376,53 @@ public sealed class MpvOverlayWindow : Wpf.Window
         var backBtn = MakeSvgCircleBtn(SVG_BACK, 34, 16, false);
         backBtn.ToolTip = "返回";
         backBtn.Click += (_, _) => _onAction("back", null);
+        AttachIconNudge(backBtn, -2.5);
         _titleText = new WpfControls.TextBlock
         {
             Foreground = TextPrimaryBrush,
-            FontSize = 15,
+            FontSize = 14.5,
             FontWeight = Wpf.FontWeights.SemiBold,
             VerticalAlignment = Wpf.VerticalAlignment.Center,
-            Margin = new Wpf.Thickness(10, 0, 8, 0),
+            Margin = new Wpf.Thickness(0),
             TextTrimming = Wpf.TextTrimming.CharacterEllipsis,
-            MaxWidth = 520
+            MaxWidth = 480
         };
         _lineText = new WpfControls.TextBlock
         {
-            Foreground = AccentBrush,
+            Foreground = TextPrimaryBrush,
             FontSize = 11.5,
             FontWeight = Wpf.FontWeights.SemiBold
         };
         _lineTag = new WpfControls.Border
         {
-            Background = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(46, 180, 197, 255)),
-            CornerRadius = new Wpf.CornerRadius(7),
-            Padding = new Wpf.Thickness(8, 3, 8, 3),
+            Background = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(38, 255, 255, 255)),
+            BorderBrush = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(48, 255, 255, 255)),
+            BorderThickness = new Wpf.Thickness(1),
+            CornerRadius = new Wpf.CornerRadius(11),
+            Padding = new Wpf.Thickness(9, 3, 9, 3),
+            Margin = new Wpf.Thickness(8, 0, 0, 0),
             VerticalAlignment = Wpf.VerticalAlignment.Center,
             Visibility = Wpf.Visibility.Collapsed,
             Child = _lineText
         };
+        var titlePillInner = new WpfControls.StackPanel
+        {
+            Orientation = WpfControls.Orientation.Horizontal,
+            VerticalAlignment = Wpf.VerticalAlignment.Center
+        };
+        titlePillInner.Children.Add(_titleText);
+        titlePillInner.Children.Add(_lineTag);
+        _topTitlePill = new WpfControls.Border
+        {
+            CornerRadius = new Wpf.CornerRadius(18),
+            Padding = new Wpf.Thickness(14, 5, 14, 5),
+            Margin = new Wpf.Thickness(10, 0, 0, 0),
+            VerticalAlignment = Wpf.VerticalAlignment.Center,
+            BorderThickness = new Wpf.Thickness(1),
+            Child = titlePillInner
+        };
         leftTop.Children.Add(backBtn);
-        leftTop.Children.Add(_titleText);
-        leftTop.Children.Add(_lineTag);
+        leftTop.Children.Add(_topTitlePill);
         WpfControls.DockPanel.SetDock(leftTop, WpfControls.Dock.Left);
         topDock.Children.Add(leftTop);
 
@@ -398,8 +453,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         _winBtnsPanel = new WpfControls.StackPanel
         {
             Orientation = WpfControls.Orientation.Horizontal,
-            VerticalAlignment = Wpf.VerticalAlignment.Center,
-            Margin = new Wpf.Thickness(10, 0, 0, 0)
+            VerticalAlignment = Wpf.VerticalAlignment.Center
         };
         _minBtn = MakeSvgWinBtn(SVG_MIN);
         _minBtn.ToolTip = "最小化";
@@ -407,17 +461,30 @@ public sealed class MpvOverlayWindow : Wpf.Window
         _maxBtn = MakeSvgWinBtn(SVG_MAX);
         _maxBtn.ToolTip = "最大化";
         _maxBtn.Click += (_, _) => _onAction("winMax", null);
-        var closeBtn = MakeSvgWinBtn(SVG_CLOSE);
+        var closeBtn = MakeSvgWinBtn(SVG_CLOSE, true);
         closeBtn.ToolTip = "关闭";
         closeBtn.Click += (_, _) => _onAction("winClose", null);
         _winBtnsPanel.Children.Add(_minBtn);
         _winBtnsPanel.Children.Add(_maxBtn);
         _winBtnsPanel.Children.Add(closeBtn);
 
+        _winBtnsPill = new WpfControls.Border
+        {
+            Height = 34,
+            Background = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(34, 255, 255, 255)),
+            BorderBrush = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(48, 255, 255, 255)),
+            BorderThickness = new Wpf.Thickness(1),
+            CornerRadius = new Wpf.CornerRadius(17),
+            Padding = new Wpf.Thickness(5, 2, 5, 2),
+            Margin = new Wpf.Thickness(10, 0, 0, 0),
+            VerticalAlignment = Wpf.VerticalAlignment.Center,
+            Child = _winBtnsPanel
+        };
+
         rightTop.Children.Add(_clockText);
         rightTop.Children.Add(_moreBtn);
         rightTop.Children.Add(_restorePipBtn);
-        rightTop.Children.Add(_winBtnsPanel);
+        rightTop.Children.Add(_winBtnsPill);
         WpfControls.DockPanel.SetDock(rightTop, WpfControls.Dock.Right);
         topDock.Children.Add(rightTop);
 
@@ -439,11 +506,13 @@ public sealed class MpvOverlayWindow : Wpf.Window
             FontSize = 12.5,
             FontWeight = Wpf.FontWeights.Normal
         };
-        _osdBorder = new WpfControls.Border
+        _osdBorder = RegisterThemedBorder(new WpfControls.Border
         {
             HorizontalAlignment = Wpf.HorizontalAlignment.Center,
             VerticalAlignment = Wpf.VerticalAlignment.Top,
             Margin = new Wpf.Thickness(0, 22, 0, 0),
+            RenderTransformOrigin = new Wpf.Point(0.5, 0.5),
+            RenderTransform = _osdScale,
             Background = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(98, 10, 12, 18)),
             BorderBrush = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(26, 255, 255, 255)),
             BorderThickness = new Wpf.Thickness(1),
@@ -452,7 +521,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Visibility = Wpf.Visibility.Collapsed,
             IsHitTestVisible = false,
             Child = _osdText
-        };
+        }, 15, 6);
         _root.Children.Add(_osdBorder);
 
         _boostText = new WpfControls.TextBlock
@@ -519,7 +588,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         nextPanel.Children.Add(_nextTitleText);
         nextPanel.Children.Add(_nextConfirmBtn);
         nextPanel.Children.Add(_nextCancelBtn);
-        _nextCard = new WpfControls.Border
+        _nextCard = RegisterThemedBorder(new WpfControls.Border
         {
             HorizontalAlignment = Wpf.HorizontalAlignment.Right,
             VerticalAlignment = Wpf.VerticalAlignment.Bottom,
@@ -531,7 +600,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Padding = new Wpf.Thickness(14, 10, 12, 10),
             Visibility = Wpf.Visibility.Collapsed,
             Child = nextPanel
-        };
+        }, 14, 6);
         _root.Children.Add(_nextCard);
 
         // 3b. Subtle bottom-right Skip Intro pill
@@ -542,7 +611,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             FontSize = 12,
             VerticalAlignment = Wpf.VerticalAlignment.Center
         };
-        var skipIntroBtn = new WpfControls.Button
+        var skipIntroBtn = RegisterThemedBtn(AttachSpringButtonAnim(new WpfControls.Button
         {
             Content = _skipIntroText,
             Height = 30,
@@ -552,8 +621,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
             BorderThickness = new Wpf.Thickness(1),
             FocusVisualStyle = null,
             Cursor = WpfInput.Cursors.Hand,
-            Template = BuildRoundTemplate(15, PillHoverBrush)
-        };
+            Template = BuildRoundTemplate(ThemeRadius(15), PillHoverBrush)
+        }, 1.05), 15, PillHoverBrush);
         skipIntroBtn.Click += (_, _) => _onAction("skipIntroNow", null);
         _skipIntroCard = new WpfControls.Border
         {
@@ -586,10 +655,14 @@ public sealed class MpvOverlayWindow : Wpf.Window
         _root.Children.Add(_unlockFloatBtn);
 
         // 4. Bottom HUD
+        var botTransforms = new WpfMedia.TransformGroup();
+        botTransforms.Children.Add(_bottomHudScale);
+        botTransforms.Children.Add(_bottomHudTrans);
         _bottomHud = new WpfControls.Border
         {
             VerticalAlignment = Wpf.VerticalAlignment.Bottom,
-            RenderTransform = _bottomHudTrans,
+            RenderTransformOrigin = new Wpf.Point(0.5, 0.5),
+            RenderTransform = botTransforms,
             Padding = new Wpf.Thickness(20, 22, 20, 14),
             Background = new WpfMedia.LinearGradientBrush(
                 WpfMedia.Color.FromArgb(0, 0, 0, 0),
@@ -626,7 +699,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Background = WpfMedia.Brushes.Transparent,
             Cursor = WpfInput.Cursors.Hand
         };
-        var railBg = new WpfControls.Border
+        _seekRailBg = new WpfControls.Border
         {
             Height = 4,
             VerticalAlignment = Wpf.VerticalAlignment.Center,
@@ -659,6 +732,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Background = WpfMedia.Brushes.White,
             HorizontalAlignment = Wpf.HorizontalAlignment.Left,
             VerticalAlignment = Wpf.VerticalAlignment.Center,
+            RenderTransformOrigin = new Wpf.Point(0.5, 0.5),
+            RenderTransform = _seekThumbScale,
             Visibility = Wpf.Visibility.Collapsed
         };
         _hoverTipText = new WpfControls.TextBlock
@@ -682,7 +757,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Child = _hoverTipText
         };
 
-        _seekTrackGrid.Children.Add(railBg);
+        _seekTrackGrid.Children.Add(_seekRailBg);
         _seekTrackGrid.Children.Add(_seekBufBar);
         _seekTrackGrid.Children.Add(_seekFillBar);
         _seekTrackGrid.Children.Add(_seekThumb);
@@ -705,6 +780,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         _prevBtn = MakeSvgCircleBtn(SVG_PREV, 34, 15, true);
         _prevBtn.ToolTip = "上一集";
         _prevBtn.Click += (_, _) => _onAction("prev", null);
+        AttachIconNudge(_prevBtn, -2.5);
 
         _playPauseBtn = MakeSvgCircleBtn(SVG_PAUSE, 40, 17, true, AccentBrush, AccentTextBrush);
         _playPauseBtn.Margin = new Wpf.Thickness(8, 0, 8, 0);
@@ -714,6 +790,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         _nextBtn = MakeSvgCircleBtn(SVG_NEXT, 34, 15, true);
         _nextBtn.ToolTip = "下一集";
         _nextBtn.Click += (_, _) => _onAction("next", null);
+        AttachIconNudge(_nextBtn, 2.5);
 
         _muteBtn = MakeSvgCircleBtn(SVG_VOL, 32, 16, false, WpfMedia.Brushes.Transparent, TextPrimaryBrush);
         _muteBtn.Margin = new Wpf.Thickness(10, 0, 4, 0);
@@ -729,7 +806,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             VerticalAlignment = Wpf.VerticalAlignment.Center,
             Cursor = WpfInput.Cursors.Hand
         };
-        var volBg = new WpfControls.Border
+        _volRailBg = new WpfControls.Border
         {
             Height = 4,
             VerticalAlignment = Wpf.VerticalAlignment.Center,
@@ -753,12 +830,24 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Background = WpfMedia.Brushes.White,
             HorizontalAlignment = Wpf.HorizontalAlignment.Left,
             VerticalAlignment = Wpf.VerticalAlignment.Center,
+            RenderTransformOrigin = new Wpf.Point(0.5, 0.5),
+            RenderTransform = _volThumbScale,
             Margin = new Wpf.Thickness(67, 0, 0, 0)
         };
-        _volTrackGrid.Children.Add(volBg);
+        _volTrackGrid.Children.Add(_volRailBg);
         _volTrackGrid.Children.Add(_volFillBar);
         _volTrackGrid.Children.Add(_volThumb);
         AttachVolumeHandlers();
+
+        _volPctText = new WpfControls.TextBlock
+        {
+            Text = "100%",
+            Foreground = TextMutedBrush,
+            FontSize = 11.5,
+            MinWidth = 34,
+            Margin = new Wpf.Thickness(6, 0, 0, 0),
+            VerticalAlignment = Wpf.VerticalAlignment.Center
+        };
 
         _audioBtn = MakePillBtn("音效");
         _audioBtn.Margin = new Wpf.Thickness(8, 0, 0, 0);
@@ -775,6 +864,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         leftCtrls.Children.Add(_nextBtn);
         leftCtrls.Children.Add(_muteBtn);
         leftCtrls.Children.Add(_volTrackGrid);
+        leftCtrls.Children.Add(_volPctText);
         leftCtrls.Children.Add(_audioBtn);
         leftCtrls.Children.Add(_liveBackBtn);
         WpfControls.DockPanel.SetDock(leftCtrls, WpfControls.Dock.Left);
@@ -812,11 +902,12 @@ public sealed class MpvOverlayWindow : Wpf.Window
 
         _switchSrcBtn = MakePillBtn("换源");
         _switchSrcBtn.Margin = new Wpf.Thickness(0, 0, 8, 0);
-        _switchSrcBtn.Click += (_, _) => _onAction("openSwitchDrawer", null);
+        _switchSrcBtn.Visibility = Wpf.Visibility.Collapsed;
+        _switchSrcBtn.Click += (_, _) => { CloseAllPopups(); _onAction("openSwitchDrawer", null); };
 
-        _drawerBtn = MakePillBtn("选集");
+        _drawerBtn = MakePillBtn("选集 / 换源");
         _drawerBtn.Margin = new Wpf.Thickness(0, 0, 8, 0);
-        _drawerBtn.Click += (_, _) => _onAction("drawer", null);
+        _drawerBtn.Click += (_, _) => { CloseAllPopups(); _onAction("drawer", null); };
 
         _topMostBtn = MakeSvgCircleBtn(SVG_PIP, 32, 15, false);
         _topMostBtn.Margin = new Wpf.Thickness(0, 0, 8, 0);
@@ -826,6 +917,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         _fullBtn = MakeSvgCircleBtn(SVG_FULL, 32, 15, false);
         _fullBtn.ToolTip = "全屏 (F)";
         _fullBtn.Click += (_, _) => _onAction("fullscreen", null);
+        AttachIconScale(_fullBtn, 1.16);
 
         rightCtrls.Children.Add(_streamBtn);
         rightCtrls.Children.Add(_speedBtn);
@@ -862,6 +954,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Child = WrapPopupCard(listScroll, 12, 8)
         };
         _listPopup.Closed += (_, _) => { _lastClosedListTag = _openListTag; _lastListClosedAt = DateTime.UtcNow; _openListTag = ""; BumpHud(); };
+        WirePopupSpringOpen(_listPopup, false);
 
         _morePanel = new WpfControls.StackPanel { Width = 304 };
         var moreScroll = new WpfControls.ScrollViewer
@@ -882,6 +975,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Child = WrapPopupCard(moreScroll, 14, 12)
         };
         _morePopup.Closed += (_, _) => { _lastMoreClosedAt = DateTime.UtcNow; BumpHud(); };
+        WirePopupSpringOpen(_morePopup, true);
 
         _enhancePanel = new WpfControls.StackPanel { Width = 304 };
         var enhanceScroll = new WpfControls.ScrollViewer
@@ -901,6 +995,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Child = WrapPopupCard(enhanceScroll, 14, 14)
         };
         _enhancePopup.Closed += (_, _) => { _lastEnhanceClosedAt = DateTime.UtcNow; BumpHud(); };
+        WirePopupSpringOpen(_enhancePopup, false);
 
         _aspectPanel = new WpfControls.StackPanel { Width = 280 };
         var aspectScroll = new WpfControls.ScrollViewer
@@ -920,6 +1015,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Child = WrapPopupCard(aspectScroll, 14, 14)
         };
         _aspectPopup.Closed += (_, _) => { _lastAspectClosedAt = DateTime.UtcNow; BumpHud(); };
+        WirePopupSpringOpen(_aspectPopup, false);
 
         _danmakuPanel = new WpfControls.StackPanel { Width = 296 };
         var danmakuScroll = new WpfControls.ScrollViewer
@@ -939,6 +1035,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Child = WrapPopupCard(danmakuScroll, 14, 14)
         };
         _danmakuPopup.Closed += (_, _) => { _lastDanmakuClosedAt = DateTime.UtcNow; BumpHud(); };
+        WirePopupSpringOpen(_danmakuPopup, false);
 
         _audioPanel = new WpfControls.StackPanel { Width = 276 };
         var audioScroll = new WpfControls.ScrollViewer
@@ -958,6 +1055,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Child = WrapPopupCard(audioScroll, 14, 14)
         };
         _audioPopup.Closed += (_, _) => { _lastAudioClosedAt = DateTime.UtcNow; BumpHud(); };
+        WirePopupSpringOpen(_audioPopup, false);
 
         _switchStatusText = new WpfControls.TextBlock
         {
@@ -967,7 +1065,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             VerticalAlignment = Wpf.VerticalAlignment.Center,
             TextTrimming = Wpf.TextTrimming.CharacterEllipsis
         };
-        var switchRefreshBtn = new WpfControls.Button
+        var switchRefreshBtn = RegisterThemedBtn(AttachSpringButtonAnim(new WpfControls.Button
         {
             Content = new WpfControls.TextBlock
             {
@@ -982,8 +1080,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Margin = new Wpf.Thickness(8, 0, 0, 0),
             FocusVisualStyle = null,
             Cursor = WpfInput.Cursors.Hand,
-            Template = BuildRoundTemplate(8, PillHoverBrush)
-        };
+            Template = BuildRoundTemplate(ThemeRadius(8), PillHoverBrush)
+        }, 1.06), 8, PillHoverBrush);
         _switchListPanel = new WpfControls.StackPanel { Width = 304 };
         switchRefreshBtn.Click += (_, _) =>
         {
@@ -1021,6 +1119,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Child = WrapPopupCard(switchContainer, 14, 10)
         };
         _switchPopup.Closed += (_, _) => { _lastSwitchClosedAt = DateTime.UtcNow; BumpHud(); };
+        WirePopupSpringOpen(_switchPopup, true);
 
         // 5. Bottom 2px mini progress bar when HUD is hidden (inset to stay inside rounded window corners)
         _miniBarGrid = new WpfControls.Grid
@@ -1051,7 +1150,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         _root.Children.Add(_miniBarGrid);
 
         // 6. Native WPF floating right drawer (zero swapchain resize / zero flicker)
-        _drawerTabEpBtn = new WpfControls.Button
+        _drawerTabEpBtn = RegisterThemedBtn(AttachSpringButtonAnim(new WpfControls.Button
         {
             Content = "选集",
             Height = 28,
@@ -1062,11 +1161,11 @@ public sealed class MpvOverlayWindow : Wpf.Window
             BorderThickness = new Wpf.Thickness(0),
             FocusVisualStyle = null,
             Cursor = WpfInput.Cursors.Hand,
-            Template = BuildRoundTemplate(14, PillHoverBrush)
-        };
+            Template = BuildRoundTemplate(ThemeRadius(14), PillHoverBrush)
+        }, 1.04), 14, PillHoverBrush);
         _drawerTabEpBtn.Click += (_, _) => _onAction("drawerTab", _drawerIsLive ? "epg" : "episodes");
 
-        _drawerTabSrcBtn = new WpfControls.Button
+        _drawerTabSrcBtn = RegisterThemedBtn(AttachSpringButtonAnim(new WpfControls.Button
         {
             Content = "换源",
             Height = 28,
@@ -1077,8 +1176,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
             BorderThickness = new Wpf.Thickness(0),
             FocusVisualStyle = null,
             Cursor = WpfInput.Cursors.Hand,
-            Template = BuildRoundTemplate(14, PillHoverBrush)
-        };
+            Template = BuildRoundTemplate(ThemeRadius(14), PillHoverBrush)
+        }, 1.04), 14, PillHoverBrush);
         _drawerTabSrcBtn.Click += (_, _) => _onAction("drawerTab", _drawerIsLive ? "channels" : "sources");
 
         var drawerTabsGrid = new WpfControls.Grid();
@@ -1088,7 +1187,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         WpfControls.Grid.SetColumn(_drawerTabSrcBtn, 1);
         drawerTabsGrid.Children.Add(_drawerTabEpBtn);
         drawerTabsGrid.Children.Add(_drawerTabSrcBtn);
-        var drawerTabsWrap = new WpfControls.Border
+        var drawerTabsWrap = RegisterThemedBorder(new WpfControls.Border
         {
             Background = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(20, 255, 255, 255)),
             BorderBrush = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(26, 255, 255, 255)),
@@ -1097,20 +1196,26 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Padding = new Wpf.Thickness(3),
             Margin = new Wpf.Thickness(0, 0, 10, 0),
             Child = drawerTabsGrid
-        };
+        }, 17, 8);
 
-        var drawerCloseBtn = new WpfControls.Button
+        var drawerCloseIcon = MakeSvgIcon(SVG_CLOSE, 12, false, TextMutedBrush);
+        drawerCloseIcon.RenderTransformOrigin = new Wpf.Point(0.5, 0.5);
+        var drawerCloseRot = new WpfMedia.RotateTransform(0);
+        drawerCloseIcon.RenderTransform = drawerCloseRot;
+        var drawerCloseBtn = RegisterThemedBtn(AttachSpringButtonAnim(new WpfControls.Button
         {
-            Content = MakeSvgIcon(SVG_CLOSE, 12, false, TextMutedBrush),
+            Content = drawerCloseIcon,
             Width = 30,
             Height = 30,
             Background = SecBgBrush,
             BorderThickness = new Wpf.Thickness(0),
             FocusVisualStyle = null,
             Cursor = WpfInput.Cursors.Hand,
-            Template = BuildRoundTemplate(15, PillHoverBrush),
+            Template = BuildRoundTemplate(ThemeRadius(15), PillHoverBrush),
             ToolTip = "收起侧栏"
-        };
+        }, 1.10), 15, PillHoverBrush);
+        drawerCloseBtn.MouseEnter += (_, _) => drawerCloseRot.BeginAnimation(WpfMedia.RotateTransform.AngleProperty, new WpfAnim.DoubleAnimation(90, TimeSpan.FromMilliseconds(220)) { EasingFunction = new WpfAnim.CubicEase { EasingMode = WpfAnim.EasingMode.EaseOut } });
+        drawerCloseBtn.MouseLeave += (_, _) => drawerCloseRot.BeginAnimation(WpfMedia.RotateTransform.AngleProperty, new WpfAnim.DoubleAnimation(0, TimeSpan.FromMilliseconds(180)) { EasingFunction = new WpfAnim.CubicEase { EasingMode = WpfAnim.EasingMode.EaseOut } });
         drawerCloseBtn.Click += (_, _) =>
         {
             ForceCloseDrawer();
@@ -1137,7 +1242,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             VerticalAlignment = Wpf.VerticalAlignment.Center,
             TextTrimming = Wpf.TextTrimming.CharacterEllipsis
         };
-        _drawerSubActionBtn = new WpfControls.Button
+        _drawerSubActionBtn = RegisterThemedBtn(AttachSpringButtonAnim(new WpfControls.Button
         {
             Content = "刷新",
             Height = 26,
@@ -1148,9 +1253,9 @@ public sealed class MpvOverlayWindow : Wpf.Window
             BorderThickness = new Wpf.Thickness(0),
             FocusVisualStyle = null,
             Cursor = WpfInput.Cursors.Hand,
-            Template = BuildRoundTemplate(13, PillHoverBrush),
+            Template = BuildRoundTemplate(ThemeRadius(13), PillHoverBrush),
             Visibility = Wpf.Visibility.Collapsed
-        };
+        }, 1.06), 13, PillHoverBrush);
         _drawerSubActionBtn.Click += (_, _) =>
         {
             if (_drawerSubActionName == "toggleChannelView")
@@ -1174,7 +1279,11 @@ public sealed class MpvOverlayWindow : Wpf.Window
             Child = drawerSubDock
         };
 
-        _drawerContent = new WpfControls.StackPanel { Margin = new Wpf.Thickness(14, 10, 14, 16) };
+        _drawerContent = new WpfControls.StackPanel
+        {
+            Margin = new Wpf.Thickness(14, 10, 14, 16),
+            RenderTransform = _drawerContentTrans
+        };
         _drawerScroll = new WpfControls.ScrollViewer
         {
             VerticalScrollBarVisibility = WpfControls.ScrollBarVisibility.Hidden,
@@ -1195,12 +1304,16 @@ public sealed class MpvOverlayWindow : Wpf.Window
         drawerLayout.Children.Add(drawerSubBorder);
         drawerLayout.Children.Add(_drawerScroll);
 
+        var drawerTransforms = new WpfMedia.TransformGroup();
+        drawerTransforms.Children.Add(_drawerScale);
+        drawerTransforms.Children.Add(_drawerTrans);
         _drawerBorder = new WpfControls.Border
         {
             HorizontalAlignment = Wpf.HorizontalAlignment.Right,
             VerticalAlignment = Wpf.VerticalAlignment.Stretch,
-            Width = 300,
-            RenderTransform = _drawerTrans,
+            Width = 316,
+            RenderTransformOrigin = new Wpf.Point(1.0, 0.5),
+            RenderTransform = drawerTransforms,
             Background = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(228, 14, 17, 25)),
             BorderBrush = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(34, 255, 255, 255)),
             BorderThickness = new Wpf.Thickness(1, 0, 0, 0),
@@ -1333,14 +1446,33 @@ public sealed class MpvOverlayWindow : Wpf.Window
 
     private void AttachSeekHandlers()
     {
+        var ease = new WpfAnim.CubicEase { EasingMode = WpfAnim.EasingMode.EaseOut };
+        var thumbEase = new WpfAnim.BackEase { Amplitude = 0.45, EasingMode = WpfAnim.EasingMode.EaseOut };
         _seekTrackGrid.MouseEnter += (_, _) =>
         {
+            var dur = TimeSpan.FromMilliseconds(160);
+            _seekRailBg.BeginAnimation(Wpf.FrameworkElement.HeightProperty, new WpfAnim.DoubleAnimation(7, dur) { EasingFunction = ease });
+            _seekBufBar.BeginAnimation(Wpf.FrameworkElement.HeightProperty, new WpfAnim.DoubleAnimation(7, dur) { EasingFunction = ease });
+            _seekFillBar.BeginAnimation(Wpf.FrameworkElement.HeightProperty, new WpfAnim.DoubleAnimation(7, dur) { EasingFunction = ease });
             _seekThumb.Visibility = Wpf.Visibility.Visible;
+            _seekThumbScale.ScaleX = 0.4;
+            _seekThumbScale.ScaleY = 0.4;
+            _seekThumbScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, new WpfAnim.DoubleAnimation(1.0, TimeSpan.FromMilliseconds(200)) { EasingFunction = thumbEase });
+            _seekThumbScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, new WpfAnim.DoubleAnimation(1.0, TimeSpan.FromMilliseconds(200)) { EasingFunction = thumbEase });
+            _hoverTip.Opacity = 0;
             _hoverTip.Visibility = Wpf.Visibility.Visible;
+            _hoverTip.BeginAnimation(Wpf.UIElement.OpacityProperty, new WpfAnim.DoubleAnimation(1.0, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
         };
         _seekTrackGrid.MouseLeave += (_, _) =>
         {
-            if (!_isDraggingSeek) _seekThumb.Visibility = Wpf.Visibility.Collapsed;
+            if (!_isDraggingSeek)
+            {
+                var dur = TimeSpan.FromMilliseconds(160);
+                _seekRailBg.BeginAnimation(Wpf.FrameworkElement.HeightProperty, new WpfAnim.DoubleAnimation(4, dur) { EasingFunction = ease });
+                _seekBufBar.BeginAnimation(Wpf.FrameworkElement.HeightProperty, new WpfAnim.DoubleAnimation(4, dur) { EasingFunction = ease });
+                _seekFillBar.BeginAnimation(Wpf.FrameworkElement.HeightProperty, new WpfAnim.DoubleAnimation(4, dur) { EasingFunction = ease });
+                _seekThumb.Visibility = Wpf.Visibility.Collapsed;
+            }
             _hoverTip.Visibility = Wpf.Visibility.Collapsed;
         };
         _seekTrackGrid.MouseMove += (_, e) =>
@@ -1483,6 +1615,35 @@ public sealed class MpvOverlayWindow : Wpf.Window
             int vk = WpfInput.KeyInterop.VirtualKeyFromKey(e.Key == WpfInput.Key.System ? e.SystemKey : e.Key);
             if (HandleWin32Key(0x0101, vk, false)) e.Handled = true;
         };
+        PreviewMouseUp += (_, e) =>
+        {
+            if (e.ChangedButton == WpfInput.MouseButton.XButton1 && HandleMouseBackButton())
+                e.Handled = true;
+        };
+    }
+
+    public bool HandleMouseBackButton()
+    {
+        if (_listPopup.IsOpen || _morePopup.IsOpen || _enhancePopup.IsOpen ||
+            _aspectPopup.IsOpen || _danmakuPopup.IsOpen || _audioPopup.IsOpen || _switchPopup.IsOpen)
+        {
+            CloseAllPopups();
+            return true;
+        }
+        if (_drawerOpen)
+        {
+            ForceCloseDrawer();
+            _onAction("drawerClose", null);
+            return true;
+        }
+        if (_screenLocked)
+        {
+            BumpHud();
+            ShowOsd("已锁屏 · 请先解锁后再退出");
+            return true;
+        }
+        _onAction("back", null);
+        return true;
     }
 
     public bool IsTextInputFocused() => WpfInput.Keyboard.FocusedElement is WpfPrimitives.TextBoxBase;
@@ -1638,8 +1799,29 @@ public sealed class MpvOverlayWindow : Wpf.Window
         return false;
     }
 
+    private void CloseAllPopups()
+    {
+        _listPopup.IsOpen = false;
+        _morePopup.IsOpen = false;
+        _enhancePopup.IsOpen = false;
+        _aspectPopup.IsOpen = false;
+        _danmakuPopup.IsOpen = false;
+        _audioPopup.IsOpen = false;
+        _switchPopup.IsOpen = false;
+    }
+
+    private void CloseDrawerIfOpen()
+    {
+        if (_drawerOpen)
+        {
+            _onAction("drawer", null);
+            ForceCloseDrawer();
+        }
+    }
+
     private void OpenListPopup(string tag, WpfControls.Button target)
     {
+        CloseDrawerIfOpen();
         if (_listPopup.IsOpen && _openListTag == tag)
         {
             _listPopup.IsOpen = false;
@@ -1735,7 +1917,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             var itemBg = it.Selected
                 ? new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(46, 180, 197, 255))
                 : WpfMedia.Brushes.Transparent;
-            var btn = new WpfControls.Button
+            var btn = AttachSpringButtonAnim(new WpfControls.Button
             {
                 Content = rowGrid,
                 Background = itemBg,
@@ -1744,8 +1926,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
                 HorizontalContentAlignment = Wpf.HorizontalAlignment.Stretch,
                 FocusVisualStyle = null,
                 Cursor = WpfInput.Cursors.Hand,
-                Template = BuildRoundTemplate(8, it.Selected ? itemBg : PillHoverBrush)
-            };
+                Template = BuildRoundTemplate(ThemeRadius(8), it.Selected ? itemBg : PillHoverBrush)
+            }, 1.025);
             var pick = it.OnPick;
             btn.Click += (_, _) =>
             {
@@ -1762,6 +1944,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
 
     private void ToggleMorePopup()
     {
+        CloseDrawerIfOpen();
         _listPopup.IsOpen = false;
         _enhancePopup.IsOpen = false;
         _aspectPopup.IsOpen = false;
@@ -1777,6 +1960,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
 
     private void ToggleEnhancePopup()
     {
+        CloseDrawerIfOpen();
         _listPopup.IsOpen = false;
         _morePopup.IsOpen = false;
         _aspectPopup.IsOpen = false;
@@ -1792,6 +1976,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
 
     private void ToggleAspectPopup()
     {
+        CloseDrawerIfOpen();
         _listPopup.IsOpen = false;
         _morePopup.IsOpen = false;
         _enhancePopup.IsOpen = false;
@@ -1807,6 +1992,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
 
     private void ToggleDanmakuPopup()
     {
+        CloseDrawerIfOpen();
         _listPopup.IsOpen = false;
         _morePopup.IsOpen = false;
         _enhancePopup.IsOpen = false;
@@ -1822,6 +2008,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
 
     private void ToggleAudioPopup()
     {
+        CloseDrawerIfOpen();
         _listPopup.IsOpen = false;
         _morePopup.IsOpen = false;
         _enhancePopup.IsOpen = false;
@@ -2006,7 +2193,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             BorderThickness = new Wpf.Thickness(0),
             FocusVisualStyle = null,
             Cursor = WpfInput.Cursors.Hand,
-            Template = BuildRoundTemplate(9, WpfMedia.Brushes.Transparent)
+            Template = BuildRoundTemplate(ThemeRadius(9), WpfMedia.Brushes.Transparent)
         };
         toggleBtn.Click += (_, _) =>
         {
@@ -2136,7 +2323,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
                     ? new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(200, AccentTextBrush.Color.R, AccentTextBrush.Color.G, AccentTextBrush.Color.B))
                     : TextMutedBrush
             });
-            var btn = new WpfControls.Button
+            var btn = AttachSpringButtonAnim(new WpfControls.Button
             {
                 Content = stack,
                 Padding = new Wpf.Thickness(10, 8, 10, 8),
@@ -2146,8 +2333,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
                 BorderThickness = new Wpf.Thickness(0),
                 FocusVisualStyle = null,
                 Cursor = WpfInput.Cursors.Hand,
-                Template = BuildRoundTemplate(10, active ? AccentBrush : PillHoverBrush)
-            };
+                Template = BuildRoundTemplate(ThemeRadius(10), active ? AccentBrush : PillHoverBrush)
+            }, 1.03);
             string pickedId = id;
             btn.Click += (_, _) =>
             {
@@ -2173,7 +2360,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
                 Foreground = TextPrimaryBrush,
                 VerticalAlignment = Wpf.VerticalAlignment.Center
             });
-            var rowBtn = new WpfControls.Button
+            var rowBtn = AttachSpringButtonAnim(new WpfControls.Button
             {
                 Content = rowDock,
                 Height = 36,
@@ -2184,8 +2371,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
                 BorderThickness = new Wpf.Thickness(0),
                 FocusVisualStyle = null,
                 Cursor = WpfInput.Cursors.Hand,
-                Template = BuildRoundTemplate(10, PillHoverBrush)
-            };
+                Template = BuildRoundTemplate(ThemeRadius(10), PillHoverBrush)
+            }, 1.02);
             rowBtn.Click += (_, _) => onToggle();
             _enhancePanel.Children.Add(rowBtn);
         }
@@ -2216,7 +2403,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         var lsText = _lsActive
             ? "小黄鸭补帧（LSFG 运行中 · 点击关闭）"
             : (_lsFound ? "小黄鸭补帧（一键接管）" : "小黄鸭补帧（未配置路径 · 去设置）");
-        var lsBtn = new WpfControls.Button
+        var lsBtn = AttachSpringButtonAnim(new WpfControls.Button
         {
             Content = lsText,
             Height = 34,
@@ -2228,8 +2415,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
             BorderThickness = new Wpf.Thickness(0),
             FocusVisualStyle = null,
             Cursor = WpfInput.Cursors.Hand,
-            Template = BuildRoundTemplate(17, _lsActive ? AccentBrush : PillHoverBrush)
-        };
+            Template = BuildRoundTemplate(ThemeRadius(17), _lsActive ? AccentBrush : PillHoverBrush)
+        }, 1.03);
         lsBtn.Click += (_, _) =>
         {
             _enhancePopup.IsOpen = false;
@@ -2338,7 +2525,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
                 rowGrid.Children.Add(msTb);
             }
 
-            var btn = new WpfControls.Button
+            var btn = AttachSpringButtonAnim(new WpfControls.Button
             {
                 Content = rowGrid,
                 Background = SecBgBrush,
@@ -2348,8 +2535,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
                 HorizontalContentAlignment = Wpf.HorizontalAlignment.Stretch,
                 FocusVisualStyle = null,
                 Cursor = WpfInput.Cursors.Hand,
-                Template = BuildRoundTemplate(10, PillHoverBrush)
-            };
+                Template = BuildRoundTemplate(ThemeRadius(10), PillHoverBrush)
+            }, 1.02);
             btn.Click += (_, _) =>
             {
                 _switchPopup.IsOpen = false;
@@ -2635,7 +2822,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         return g;
     }
 
-    private WpfControls.Button MakeSmallChip(string text, bool active) => new()
+    private WpfControls.Button MakeSmallChip(string text, bool active) => AttachSpringButtonAnim(new WpfControls.Button
     {
         Content = text,
         Height = 26,
@@ -2647,8 +2834,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
         BorderThickness = new Wpf.Thickness(0),
         FocusVisualStyle = null,
         Cursor = WpfInput.Cursors.Hand,
-        Template = BuildRoundTemplate(13, active ? AccentBrush : PillHoverBrush)
-    };
+        Template = BuildRoundTemplate(ThemeRadius(13), active ? AccentBrush : PillHoverBrush)
+    }, 1.06);
 
     private void AttachVolumeHandlers()
     {
@@ -2659,6 +2846,25 @@ public sealed class MpvOverlayWindow : Wpf.Window
             RefreshVolumeBar(v);
             _onAction("setVolume", v);
         }
+        var volEase = new WpfAnim.CubicEase { EasingMode = WpfAnim.EasingMode.EaseOut };
+        var volThumbEase = new WpfAnim.BackEase { Amplitude = 0.4, EasingMode = WpfAnim.EasingMode.EaseOut };
+        _volTrackGrid.MouseEnter += (_, _) =>
+        {
+            var dur = TimeSpan.FromMilliseconds(150);
+            _volRailBg.BeginAnimation(Wpf.FrameworkElement.HeightProperty, new WpfAnim.DoubleAnimation(6, dur) { EasingFunction = volEase });
+            _volFillBar.BeginAnimation(Wpf.FrameworkElement.HeightProperty, new WpfAnim.DoubleAnimation(6, dur) { EasingFunction = volEase });
+            _volThumbScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, new WpfAnim.DoubleAnimation(1.22, TimeSpan.FromMilliseconds(160)) { EasingFunction = volThumbEase });
+            _volThumbScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, new WpfAnim.DoubleAnimation(1.22, TimeSpan.FromMilliseconds(160)) { EasingFunction = volThumbEase });
+        };
+        _volTrackGrid.MouseLeave += (_, _) =>
+        {
+            if (_isDraggingVol) return;
+            var dur = TimeSpan.FromMilliseconds(150);
+            _volRailBg.BeginAnimation(Wpf.FrameworkElement.HeightProperty, new WpfAnim.DoubleAnimation(4, dur) { EasingFunction = volEase });
+            _volFillBar.BeginAnimation(Wpf.FrameworkElement.HeightProperty, new WpfAnim.DoubleAnimation(4, dur) { EasingFunction = volEase });
+            _volThumbScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, new WpfAnim.DoubleAnimation(1.0, dur) { EasingFunction = volEase });
+            _volThumbScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, new WpfAnim.DoubleAnimation(1.0, dur) { EasingFunction = volEase });
+        };
         _volTrackGrid.MouseLeftButtonDown += (_, e) =>
         {
             _isDraggingVol = true;
@@ -2687,6 +2893,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         double fillW = w * _currentVol01;
         _volFillBar.Width = fillW;
         _volThumb.Margin = new Wpf.Thickness(Math.Clamp(fillW - 5.5, 0, Math.Max(0, w - 11)), 0, 0, 0);
+        _volPctText.Text = $"{Math.Round(_currentVol01 * 100)}%";
     }
 
     private void SetScreenLocked(bool locked)
@@ -2769,6 +2976,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
             _bottomHud.BeginAnimation(Wpf.UIElement.OpacityProperty, botOp);
             _topHudTrans.BeginAnimation(WpfMedia.TranslateTransform.YProperty, new WpfMedia.Animation.DoubleAnimation(-10, dur) { EasingFunction = ease });
             _bottomHudTrans.BeginAnimation(WpfMedia.TranslateTransform.YProperty, new WpfMedia.Animation.DoubleAnimation(12, dur) { EasingFunction = ease });
+            _bottomHudScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, new WpfMedia.Animation.DoubleAnimation(0.97, dur) { EasingFunction = ease });
+            _bottomHudScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, new WpfMedia.Animation.DoubleAnimation(0.97, dur) { EasingFunction = ease });
 
             if (IsVisible)
             {
@@ -2791,7 +3000,15 @@ public sealed class MpvOverlayWindow : Wpf.Window
             _bottomHud.BeginAnimation(Wpf.UIElement.OpacityProperty, new WpfMedia.Animation.DoubleAnimation(1, dur) { EasingFunction = ease });
             _topHudTrans.BeginAnimation(WpfMedia.TranslateTransform.YProperty, new WpfMedia.Animation.DoubleAnimation(0, dur) { EasingFunction = ease });
             _bottomHudTrans.BeginAnimation(WpfMedia.TranslateTransform.YProperty, new WpfMedia.Animation.DoubleAnimation(0, dur) { EasingFunction = ease });
+            _bottomHudScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, new WpfMedia.Animation.DoubleAnimation(1.0, dur) { EasingFunction = ease });
+            _bottomHudScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, new WpfMedia.Animation.DoubleAnimation(1.0, dur) { EasingFunction = ease });
         }
+    }
+
+    internal void EnsureOnTopAndWake()
+    {
+        EnsureZOrderOnTop();
+        BumpHud();
     }
 
     private void EnsureZOrderOnTop()
@@ -2862,7 +3079,18 @@ public sealed class MpvOverlayWindow : Wpf.Window
     {
         if (string.IsNullOrWhiteSpace(text)) return;
         _osdText.Text = text;
-        _osdBorder.Visibility = Wpf.Visibility.Visible;
+        if (_osdBorder.Visibility != Wpf.Visibility.Visible)
+        {
+            _osdBorder.Opacity = 0;
+            _osdScale.ScaleX = 0.92;
+            _osdScale.ScaleY = 0.92;
+            _osdBorder.Visibility = Wpf.Visibility.Visible;
+            var ease = new WpfAnim.BackEase { Amplitude = 0.3, EasingMode = WpfAnim.EasingMode.EaseOut };
+            var dur = TimeSpan.FromMilliseconds(200);
+            _osdBorder.BeginAnimation(Wpf.UIElement.OpacityProperty, new WpfAnim.DoubleAnimation(1.0, TimeSpan.FromMilliseconds(160)));
+            _osdScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, new WpfAnim.DoubleAnimation(1.0, dur) { EasingFunction = ease });
+            _osdScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, new WpfAnim.DoubleAnimation(1.0, dur) { EasingFunction = ease });
+        }
         _osdTimer.Stop();
         _osdTimer.Start();
     }
@@ -3023,7 +3251,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             _danmakuBtn.Visibility = Wpf.Visibility.Visible;
             _engineBtn.Visibility = Wpf.Visibility.Visible;
             _enhanceBtn.Visibility = Wpf.Visibility.Visible;
-            _switchSrcBtn.Visibility = !_isLive ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+            _switchSrcBtn.Visibility = Wpf.Visibility.Collapsed;
             _drawerBtn.Visibility = Wpf.Visibility.Visible;
             _unlockFloatBtn.Visibility = (_hudHidden && !_screenLocked) ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible;
             _liveBackBtn.Visibility = _isLiveChannel ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
@@ -3048,6 +3276,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         _targetScreenBounds = nextRect;
         if (IsVisible && nextRect == _lastSyncRect)
             return;
+        bool sizeChanged = nextRect.Width != _lastSyncRect.Width || nextRect.Height != _lastSyncRect.Height;
         _lastSyncRect = nextRect;
 
         if (IsVisible)
@@ -3056,6 +3285,15 @@ public sealed class MpvOverlayWindow : Wpf.Window
             if (hwnd != IntPtr.Zero)
             {
                 SetWindowPos(hwnd, HWND_TOP, nextRect.Left, nextRect.Top, nextRect.Width, nextRect.Height, SWP_NOACTIVATE);
+                if (sizeChanged)
+                {
+                    Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
+                    {
+                        RefreshProgressBars();
+                        EnsureZOrderOnTop();
+                        BumpHud();
+                    }));
+                }
                 return;
             }
         }
@@ -3076,10 +3314,166 @@ public sealed class MpvOverlayWindow : Wpf.Window
         EnsureZOrderOnTop();
     }
 
+    private void ApplyOverlayThemeLayout(bool force = false)
+    {
+        double rightPad = _drawerRightReserved ? 320 : 0;
+        if (!force && _appliedTheme == _cinemaTheme && _appliedPure == _isPureTheme && Math.Abs(_appliedRightPad - rightPad) < 0.1)
+            return;
+        _appliedTheme = _cinemaTheme;
+        _appliedPure = _isPureTheme;
+        _appliedRightPad = rightPad;
+
+        if (_cinemaTheme == "appletv")
+        {
+            _topHud.Background = WpfMedia.Brushes.Transparent;
+            _topHud.Padding = new Wpf.Thickness(20, 14, 18, 10);
+            var topPillBorder = CreateFrozenBrush(110, 255, 255, 255);
+            var topPillBg = new WpfMedia.LinearGradientBrush { StartPoint = new Wpf.Point(0, 0), EndPoint = new Wpf.Point(1, 1) };
+            topPillBg.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(128, 42, 48, 64), 0.0));
+            topPillBg.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(108, 18, 22, 32), 1.0));
+            topPillBg.Freeze();
+            _topTitlePill.Background = topPillBg;
+            _topTitlePill.BorderBrush = topPillBorder;
+            _topTitlePill.BorderThickness = new Wpf.Thickness(1);
+            _topTitlePill.Padding = new Wpf.Thickness(14, 5, 14, 5);
+            _winBtnsPill.Background = topPillBg;
+            _winBtnsPill.BorderBrush = topPillBorder;
+            _winBtnsPill.CornerRadius = new Wpf.CornerRadius(18);
+
+            _bottomHud.MaxWidth = 960;
+            _bottomHud.HorizontalAlignment = Wpf.HorizontalAlignment.Stretch;
+            _bottomHud.Margin = new Wpf.Thickness(24, 0, 24 + rightPad, 22);
+            _bottomHud.Padding = new Wpf.Thickness(22, 15, 22, 15);
+            _bottomHud.CornerRadius = new Wpf.CornerRadius(28);
+            _bottomHud.BorderThickness = new Wpf.Thickness(1.2);
+            var borderBrush = new WpfMedia.LinearGradientBrush
+            {
+                StartPoint = new Wpf.Point(0, 0),
+                EndPoint = new Wpf.Point(0, 1)
+            };
+            borderBrush.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(135, 255, 255, 255), 0.0));
+            borderBrush.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(48, 255, 255, 255), 0.55));
+            borderBrush.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(88, 255, 255, 255), 1.0));
+            borderBrush.Freeze();
+            WpfMedia.Brush bgBrush;
+            if (_isPureTheme)
+            {
+                var solid = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(242, 18, 20, 28));
+                solid.Freeze();
+                bgBrush = solid;
+            }
+            else
+            {
+                var grad = new WpfMedia.LinearGradientBrush
+                {
+                    StartPoint = new Wpf.Point(0, 0),
+                    EndPoint = new Wpf.Point(1, 1)
+                };
+                grad.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(132, 46, 52, 68), 0.0));
+                grad.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(108, 22, 26, 36), 0.52));
+                grad.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(142, 16, 20, 30), 1.0));
+                grad.Freeze();
+                bgBrush = grad;
+            }
+            _bottomHud.BorderBrush = borderBrush;
+            _bottomHud.Background = bgBrush;
+            _bottomHud.Effect = null;
+
+            _drawerBorder.Width = 316;
+            _drawerBorder.Margin = new Wpf.Thickness(0, 68, 18, 122);
+            _drawerBorder.CornerRadius = new Wpf.CornerRadius(24);
+            _drawerBorder.BorderThickness = new Wpf.Thickness(1.2);
+            var drawerBorderBrush = new WpfMedia.LinearGradientBrush { StartPoint = new Wpf.Point(0, 0), EndPoint = new Wpf.Point(0, 1) };
+            drawerBorderBrush.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(128, 255, 255, 255), 0.0));
+            drawerBorderBrush.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(48, 255, 255, 255), 0.55));
+            drawerBorderBrush.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(88, 255, 255, 255), 1.0));
+            drawerBorderBrush.Freeze();
+            _drawerBorder.BorderBrush = drawerBorderBrush;
+            if (_isPureTheme)
+            {
+                var dSolid = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(242, 16, 18, 26));
+                dSolid.Freeze();
+                _drawerBorder.Background = dSolid;
+            }
+            else
+            {
+                var dGrad = new WpfMedia.LinearGradientBrush
+                {
+                    StartPoint = new Wpf.Point(0, 0),
+                    EndPoint = new Wpf.Point(1, 1)
+                };
+                dGrad.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(172, 36, 42, 58), 0.0));
+                dGrad.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(156, 22, 26, 38), 0.5));
+                dGrad.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(196, 16, 20, 30), 1.0));
+                dGrad.Freeze();
+                _drawerBorder.Background = dGrad;
+            }
+        }
+        else if (_cinemaTheme == "infuse")
+        {
+            _bottomHud.MaxWidth = double.PositiveInfinity;
+            _bottomHud.HorizontalAlignment = Wpf.HorizontalAlignment.Stretch;
+            _bottomHud.Margin = new Wpf.Thickness(16, 0, 16 + rightPad, 14);
+            _bottomHud.Padding = new Wpf.Thickness(18, 14, 18, 14);
+            _bottomHud.CornerRadius = new Wpf.CornerRadius(14);
+            _bottomHud.BorderThickness = new Wpf.Thickness(1);
+            _bottomHud.BorderBrush = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(30, 255, 255, 255));
+            _bottomHud.Background = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb((byte)(_isPureTheme ? 240 : 210), 13, 15, 22));
+            _bottomHud.Effect = null;
+        }
+        else
+        {
+            _topHud.Background = new WpfMedia.LinearGradientBrush(
+                WpfMedia.Color.FromArgb(185, 0, 0, 0),
+                WpfMedia.Color.FromArgb(0, 0, 0, 0),
+                90);
+            _topHud.Padding = new Wpf.Thickness(18, 10, 14, 12);
+            _topTitlePill.Background = WpfMedia.Brushes.Transparent;
+            _topTitlePill.BorderBrush = WpfMedia.Brushes.Transparent;
+            _topTitlePill.BorderThickness = new Wpf.Thickness(0);
+            _topTitlePill.Padding = new Wpf.Thickness(2, 0, 2, 0);
+            _winBtnsPill.Background = CreateFrozenBrush(34, 255, 255, 255);
+            _winBtnsPill.BorderBrush = CreateFrozenBrush(48, 255, 255, 255);
+            _winBtnsPill.CornerRadius = new Wpf.CornerRadius(_cinemaTheme == "netflix" ? 6 : 17);
+
+            _bottomHud.MaxWidth = double.PositiveInfinity;
+            _bottomHud.HorizontalAlignment = Wpf.HorizontalAlignment.Stretch;
+            _bottomHud.Margin = new Wpf.Thickness(0, 0, rightPad, 0);
+            _bottomHud.Padding = new Wpf.Thickness(20, 22, 20, 14);
+            _bottomHud.CornerRadius = new Wpf.CornerRadius(0);
+            _bottomHud.BorderThickness = new Wpf.Thickness(0);
+            _bottomHud.BorderBrush = WpfMedia.Brushes.Transparent;
+            _bottomHud.Background = new WpfMedia.LinearGradientBrush(
+                WpfMedia.Color.FromArgb(0, 0, 0, 0),
+                WpfMedia.Color.FromArgb(204, 0, 0, 0),
+                90);
+            _bottomHud.Effect = null;
+
+            _drawerBorder.Width = 316;
+            _drawerBorder.Margin = new Wpf.Thickness(0, 68, 18, 122);
+            _drawerBorder.CornerRadius = new Wpf.CornerRadius(8);
+            _drawerBorder.BorderThickness = new Wpf.Thickness(1);
+            _drawerBorder.BorderBrush = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(44, 255, 255, 255));
+            _drawerBorder.Background = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(242, 18, 18, 22));
+        }
+
+        foreach (var (btn, appleRadius, hoverBg) in _themedButtons)
+            btn.Template = BuildRoundTemplate(ThemeRadius(appleRadius), hoverBg);
+        foreach (var (btn, isClose) in _themedWinButtons)
+            btn.Template = BuildWinBtnTemplate(isClose, ThemeRadius(14));
+        foreach (var (bd, apR, nfR) in _themedBorders)
+            bd.CornerRadius = new Wpf.CornerRadius(_cinemaTheme == "netflix" ? nfR : apR);
+    }
+
     public void UpdateState(JsonElement p)
     {
         if (p.TryGetProperty("accentHex", out var ax) && p.TryGetProperty("accentTextHex", out var atx))
             ApplyDynamicAccent(ax.GetString(), atx.GetString());
+        if (p.TryGetProperty("cinemaTheme", out var ctEl))
+            _cinemaTheme = ctEl.GetString() ?? "appletv";
+        if (p.TryGetProperty("isPure", out var pureEl))
+            _isPureTheme = pureEl.GetBoolean();
+        ApplyOverlayThemeLayout();
         if (p.TryGetProperty("title", out var t)) _titleText.Text = t.GetString() ?? "";
         if (p.TryGetProperty("lineName", out var ln))
         {
@@ -3112,7 +3506,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             _liveBackBtn.ToolTip = "点击刷新重连直播流";
             _liveBackBtn.Visibility = _isMiniPip ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible;
         }
-        if (p.TryGetProperty("showSwitchSource", out var ss)) _switchSrcBtn.Visibility = (!_isMiniPip && ss.GetBoolean()) ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+        _switchSrcBtn.Visibility = Wpf.Visibility.Collapsed;
         if (p.TryGetProperty("isFullscreen", out var ifs))
         {
             bool fs = ifs.GetBoolean();
@@ -3126,14 +3520,13 @@ public sealed class MpvOverlayWindow : Wpf.Window
                 ForceCloseDrawer();
             string dTab = p.TryGetProperty("drawerTab", out var dt) ? (dt.GetString() ?? "episodes") : "episodes";
             _drawerTab = dTab;
-            bool isSwitchTab = open && dTab == "sources";
-            bool isEpTab = open && dTab != "sources";
-            _topHud.Margin = new Wpf.Thickness(0, 0, (open && _drawerExpandedMode) ? 320 : 0, 0);
-            _bottomHud.Margin = new Wpf.Thickness(0, 0, (open && _drawerExpandedMode) ? 320 : 0, 0);
-            _drawerBtn.Background = isEpTab ? AccentBrush : WpfMedia.Brushes.Transparent;
-            _drawerBtn.Foreground = isEpTab ? AccentTextBrush : TextPrimaryBrush;
-            _switchSrcBtn.Background = isSwitchTab ? AccentBrush : WpfMedia.Brushes.Transparent;
-            _switchSrcBtn.Foreground = isSwitchTab ? AccentTextBrush : TextPrimaryBrush;
+            _drawerRightReserved = open && _drawerExpandedMode;
+            _topHud.Margin = new Wpf.Thickness(0, 0, _drawerRightReserved ? 320 : 0, 0);
+            ApplyOverlayThemeLayout();
+            _drawerBtn.Background = open ? AccentBrush : PillBgBrush;
+            _drawerBtn.Foreground = open ? AccentTextBrush : TextPrimaryBrush;
+            _switchSrcBtn.Background = WpfMedia.Brushes.Transparent;
+            _switchSrcBtn.Foreground = TextPrimaryBrush;
         }
         if (p.TryGetProperty("enhancePreset", out var epEl)) _enhancePreset = epEl.GetString() ?? "raw";
         if (p.TryGetProperty("enhanceDeband", out var edEl)) _enhanceDeband = edEl.GetBoolean();
@@ -3181,7 +3574,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
         {
             bool on = dm.GetBoolean();
             _danmakuOn = on;
-            _danmakuBtn.Background = on ? AccentBrush : WpfMedia.Brushes.Transparent;
+            _danmakuBtn.Background = on ? AccentBrush : PillBgBrush;
             _danmakuBtn.Foreground = on ? AccentTextBrush : TextPrimaryBrush;
         }
         if (p.TryGetProperty("danmakuFontSize", out var dfs)) _danmakuFontSize = dfs.GetInt32();
@@ -3308,23 +3701,85 @@ public sealed class MpvOverlayWindow : Wpf.Window
         };
     }
 
-    private static WpfControls.Border WrapPopupCard(Wpf.UIElement content, double radius, double padding) => new()
+    private static WpfMedia.Brush CreatePopupGlassBg()
     {
-        Margin = new Wpf.Thickness(10),
-        Background = CardBgBrush,
-        BorderBrush = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(44, 255, 255, 255)),
-        BorderThickness = new Wpf.Thickness(1),
-        CornerRadius = new Wpf.CornerRadius(radius),
-        Padding = new Wpf.Thickness(padding),
-        Effect = new WpfMedia.Effects.DropShadowEffect
+        var g = new WpfMedia.LinearGradientBrush
         {
-            BlurRadius = 22,
-            ShadowDepth = 6,
-            Opacity = 0.55,
-            Color = WpfMedia.Colors.Black
-        },
-        Child = content
-    };
+            StartPoint = new Wpf.Point(0, 0),
+            EndPoint = new Wpf.Point(1, 1)
+        };
+        g.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(204, 34, 40, 56), 0.0));
+        g.GradientStops.Add(new WpfMedia.GradientStop(WpfMedia.Color.FromArgb(218, 16, 19, 28), 1.0));
+        g.Freeze();
+        return g;
+    }
+
+    private static readonly WpfMedia.Brush PopupGlassBgBrush = CreatePopupGlassBg();
+    private static readonly WpfMedia.Brush PopupGlassBorderBrush = CreateFrozenBrush(92, 255, 255, 255);
+
+    private WpfControls.Border WrapPopupCard(Wpf.UIElement content, double radius, double padding)
+    {
+        var tg = new WpfMedia.TransformGroup();
+        tg.Children.Add(new WpfMedia.ScaleTransform(1, 1));
+        tg.Children.Add(new WpfMedia.TranslateTransform(0, 0));
+        double appleRadius = Math.Max(radius, 16);
+        var card = RegisterThemedBorder(new WpfControls.Border
+        {
+            Margin = new Wpf.Thickness(10),
+            RenderTransformOrigin = new Wpf.Point(0.5, 1.0),
+            RenderTransform = tg,
+            Background = PopupGlassBgBrush,
+            BorderBrush = PopupGlassBorderBrush,
+            BorderThickness = new Wpf.Thickness(1),
+            CornerRadius = new Wpf.CornerRadius(_cinemaTheme == "netflix" ? 8 : appleRadius),
+            Padding = new Wpf.Thickness(padding),
+            Effect = new WpfMedia.Effects.DropShadowEffect
+            {
+                BlurRadius = 24,
+                ShadowDepth = 8,
+                Opacity = 0.58,
+                Color = WpfMedia.Colors.Black
+            },
+            Child = content
+        }, appleRadius, 8);
+        card.PreviewMouseUp += (_, e) =>
+        {
+            if (e.ChangedButton == WpfInput.MouseButton.XButton1)
+            {
+                CloseAllPopups();
+                e.Handled = true;
+            }
+        };
+        return card;
+    }
+
+    private void WirePopupSpringOpen(WpfPrimitives.Popup popup, bool fromTop)
+    {
+        popup.Opened += (_, _) =>
+        {
+            if (popup.Child is not WpfControls.Border card) return;
+            card.RenderTransformOrigin = new Wpf.Point(0.5, fromTop ? 0.0 : 1.0);
+            if (card.RenderTransform is not WpfMedia.TransformGroup tg || tg.Children.Count < 2) return;
+            if (tg.Children[0] is not WpfMedia.ScaleTransform st || tg.Children[1] is not WpfMedia.TranslateTransform tt) return;
+
+            bool useSpring = _cinemaTheme == "appletv" && !_isPureTheme;
+            card.Opacity = 0;
+            st.ScaleX = useSpring ? 0.90 : 0.96;
+            st.ScaleY = useSpring ? 0.90 : 0.96;
+            tt.Y = fromTop ? (useSpring ? -10 : -5) : (useSpring ? 10 : 5);
+
+            var opEase = new WpfAnim.CubicEase { EasingMode = WpfAnim.EasingMode.EaseOut };
+            var scaleEase = useSpring
+                ? (WpfAnim.IEasingFunction)new WpfAnim.BackEase { Amplitude = 0.35, EasingMode = WpfAnim.EasingMode.EaseOut }
+                : opEase;
+            int scaleMs = useSpring ? 280 : 170;
+
+            card.BeginAnimation(Wpf.UIElement.OpacityProperty, new WpfAnim.DoubleAnimation(1.0, TimeSpan.FromMilliseconds(useSpring ? 180 : 140)) { EasingFunction = opEase });
+            st.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, new WpfAnim.DoubleAnimation(1.0, TimeSpan.FromMilliseconds(scaleMs)) { EasingFunction = scaleEase });
+            st.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, new WpfAnim.DoubleAnimation(1.0, TimeSpan.FromMilliseconds(scaleMs)) { EasingFunction = scaleEase });
+            tt.BeginAnimation(WpfMedia.TranslateTransform.YProperty, new WpfAnim.DoubleAnimation(0.0, TimeSpan.FromMilliseconds(useSpring ? 260 : 170)) { EasingFunction = opEase });
+        };
+    }
 
     private void RefreshEnhanceButton()
     {
@@ -3358,7 +3813,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
             ? (_audioBoost > 100 ? $"{modeLabel}·{_audioBoost}%" : modeLabel)
             : (_audioBoost > 100 ? $"{_audioBoost}%" : "音效");
         _audioBtn.Content = lbl;
-        _audioBtn.Background = anyOn ? AccentBrush : WpfMedia.Brushes.Transparent;
+        _audioBtn.Background = anyOn ? AccentBrush : PillBgBrush;
         _audioBtn.Foreground = anyOn ? AccentTextBrush : TextPrimaryBrush;
     }
 
@@ -3369,17 +3824,23 @@ public sealed class MpvOverlayWindow : Wpf.Window
         _epgAutoScrolled = false;
         _drawerBorder.BeginAnimation(Wpf.UIElement.OpacityProperty, null);
         _drawerTrans.BeginAnimation(WpfMedia.TranslateTransform.XProperty, null);
+        _drawerScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, null);
+        _drawerScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, null);
         _drawerBorder.Opacity = 0;
-        _drawerTrans.X = 320;
+        _drawerTrans.X = 340;
+        _drawerScale.ScaleX = 0.96;
+        _drawerScale.ScaleY = 0.96;
         _drawerBorder.Visibility = Wpf.Visibility.Collapsed;
-        _drawerBtn.Background = WpfMedia.Brushes.Transparent;
+        _drawerBtn.Background = PillBgBrush;
         _drawerBtn.Foreground = TextPrimaryBrush;
-        _switchSrcBtn.Background = WpfMedia.Brushes.Transparent;
+        _switchSrcBtn.Background = PillBgBrush;
         _switchSrcBtn.Foreground = TextPrimaryBrush;
     }
 
     public void ResetSessionUi()
     {
+        _mpvEpRangeIdx = -1;
+        _mpvEpTotal = 0;
         ForceCloseDrawer();
         _listPopup.IsOpen = false;
         _morePopup.IsOpen = false;
@@ -3421,37 +3882,36 @@ public sealed class MpvOverlayWindow : Wpf.Window
         try
         {
             using var doc = JsonDocument.Parse(_lastDrawerJson);
-            UpdateDrawer(doc.RootElement, _drawerExpandedMode);
+            UpdateDrawer(doc.RootElement, _drawerExpandedMode, true);
         }
         catch { }
     }
 
-    public void UpdateDrawer(JsonElement p, bool expandedMode = false)
+    public void UpdateDrawer(JsonElement p, bool expandedMode = false, bool force = false)
     {
-        _lastDrawerJson = p.GetRawText();
+        string rawJson = p.GetRawText();
         bool wasOpen = _drawerOpen;
         bool open = p.TryGetProperty("open", out var op) && op.GetBoolean();
+        if (!force && rawJson == _lastDrawerJson && wasOpen == open)
+            return;
+
+        _lastDrawerJson = rawJson;
         _drawerOpen = open;
         _drawerExpandedMode = false;
 
-        _drawerBorder.Width = 300;
-        _drawerBorder.Margin = new Wpf.Thickness(0, 60, 14, 96);
-        _drawerBorder.CornerRadius = new Wpf.CornerRadius(16);
-        _drawerBorder.BorderThickness = new Wpf.Thickness(1);
-        _drawerBorder.Background = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(222, 14, 17, 25));
-        _drawerBorder.Effect ??= new WpfMedia.Effects.DropShadowEffect
-        {
-            BlurRadius = 24,
-            ShadowDepth = 6,
-            Opacity = 0.52,
-            Color = WpfMedia.Colors.Black
-        };
+        _drawerBorder.Effect = null;
         _topHud.Margin = new Wpf.Thickness(0);
-        _bottomHud.Margin = new Wpf.Thickness(0);
+        ApplyOverlayThemeLayout(force: true);
 
         _winBtnsPanel.Visibility = Wpf.Visibility.Visible;
 
-        var drawerEase = new WpfMedia.Animation.CubicEase { EasingMode = WpfMedia.Animation.EasingMode.EaseOut };
+        bool useSpringDrawer = _cinemaTheme == "appletv" && !_isPureTheme;
+        WpfAnim.IEasingFunction drawerEase = useSpringDrawer
+            ? new WpfMedia.Animation.ExponentialEase { Exponent = 5, EasingMode = WpfMedia.Animation.EasingMode.EaseOut }
+            : new WpfMedia.Animation.CubicEase { EasingMode = WpfMedia.Animation.EasingMode.EaseOut };
+        WpfAnim.IEasingFunction hideEase = useSpringDrawer
+            ? new WpfMedia.Animation.ExponentialEase { Exponent = 4, EasingMode = WpfMedia.Animation.EasingMode.EaseOut }
+            : new WpfMedia.Animation.CubicEase { EasingMode = WpfMedia.Animation.EasingMode.EaseOut };
         if (!open)
         {
             if (!string.IsNullOrEmpty(_lastRenderedDrawerTab))
@@ -3463,11 +3923,13 @@ public sealed class MpvOverlayWindow : Wpf.Window
             _switchSrcBtn.Foreground = TextPrimaryBrush;
             if (wasOpen)
             {
-                var hideDur = TimeSpan.FromMilliseconds(180);
-                var hideOp = new WpfMedia.Animation.DoubleAnimation(0, hideDur) { EasingFunction = drawerEase };
+                var hideDur = TimeSpan.FromMilliseconds(useSpringDrawer ? 280 : 180);
+                var hideOp = new WpfMedia.Animation.DoubleAnimation(0, hideDur) { EasingFunction = hideEase };
                 hideOp.Completed += (_, _) => { if (!_drawerOpen) _drawerBorder.Visibility = Wpf.Visibility.Collapsed; };
                 _drawerBorder.BeginAnimation(Wpf.UIElement.OpacityProperty, hideOp);
-                _drawerTrans.BeginAnimation(WpfMedia.TranslateTransform.XProperty, new WpfMedia.Animation.DoubleAnimation(320, hideDur) { EasingFunction = drawerEase });
+                _drawerTrans.BeginAnimation(WpfMedia.TranslateTransform.XProperty, new WpfMedia.Animation.DoubleAnimation(340, hideDur) { EasingFunction = hideEase });
+                _drawerScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, new WpfMedia.Animation.DoubleAnimation(useSpringDrawer ? 0.96 : 1.0, hideDur) { EasingFunction = hideEase });
+                _drawerScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, new WpfMedia.Animation.DoubleAnimation(useSpringDrawer ? 0.96 : 1.0, hideDur) { EasingFunction = hideEase });
             }
             else
             {
@@ -3476,13 +3938,18 @@ public sealed class MpvOverlayWindow : Wpf.Window
             return;
         }
 
+        CloseAllPopups();
         _drawerBorder.Visibility = Wpf.Visibility.Visible;
         if (!wasOpen)
         {
-            _drawerTrans.X = 320;
+            _drawerTrans.X = 340;
+            _drawerScale.ScaleX = useSpringDrawer ? 0.96 : 1.0;
+            _drawerScale.ScaleY = useSpringDrawer ? 0.96 : 1.0;
             _drawerBorder.Opacity = 0;
-            var showDur = TimeSpan.FromMilliseconds(220);
+            var showDur = TimeSpan.FromMilliseconds(useSpringDrawer ? 420 : 210);
             _drawerTrans.BeginAnimation(WpfMedia.TranslateTransform.XProperty, new WpfMedia.Animation.DoubleAnimation(0, showDur) { EasingFunction = drawerEase });
+            _drawerScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, new WpfMedia.Animation.DoubleAnimation(1.0, showDur) { EasingFunction = drawerEase });
+            _drawerScale.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, new WpfMedia.Animation.DoubleAnimation(1.0, showDur) { EasingFunction = drawerEase });
             _drawerBorder.BeginAnimation(Wpf.UIElement.OpacityProperty, new WpfMedia.Animation.DoubleAnimation(1, showDur) { EasingFunction = drawerEase });
         }
 
@@ -3501,16 +3968,21 @@ public sealed class MpvOverlayWindow : Wpf.Window
         _drawerTabSrcBtn.Background = isSecondTab ? AccentBrush : WpfMedia.Brushes.Transparent;
         _drawerTabSrcBtn.Foreground = isSecondTab ? AccentTextBrush : TextPrimaryBrush;
 
-        _drawerBtn.Background = !isSecondTab ? AccentBrush : WpfMedia.Brushes.Transparent;
-        _drawerBtn.Foreground = !isSecondTab ? AccentTextBrush : TextPrimaryBrush;
-        _switchSrcBtn.Background = (!_drawerIsLive && isSecondTab) ? AccentBrush : WpfMedia.Brushes.Transparent;
-        _switchSrcBtn.Foreground = (!_drawerIsLive && isSecondTab) ? AccentTextBrush : TextPrimaryBrush;
+        _drawerBtn.Background = AccentBrush;
+        _drawerBtn.Foreground = AccentTextBrush;
+        _switchSrcBtn.Background = PillBgBrush;
+        _switchSrcBtn.Foreground = TextPrimaryBrush;
 
         _restoringDrawerScroll = true;
         _lastRenderedDrawerTab = _drawerTab;
         _drawerContent.Children.Clear();
 
         bool epgAutoScrollPending = RenderDrawerBody(p, isSecondTab);
+        var contentEase = new WpfAnim.CubicEase { EasingMode = WpfAnim.EasingMode.EaseOut };
+        _drawerContent.Opacity = 0;
+        _drawerContentTrans.Y = 8;
+        _drawerContent.BeginAnimation(Wpf.UIElement.OpacityProperty, new WpfAnim.DoubleAnimation(1.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = contentEase });
+        _drawerContentTrans.BeginAnimation(WpfMedia.TranslateTransform.YProperty, new WpfAnim.DoubleAnimation(0.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = contentEase });
         if (!epgAutoScrollPending)
         {
             string restoreKey = _drawerTab;
@@ -3620,7 +4092,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
                     WpfControls.Grid.SetColumn(body, 1);
                     cardGrid.Children.Add(body);
 
-                    var cardBtn = new WpfControls.Button
+                    var cardBtn = AttachSpringButtonAnim(new WpfControls.Button
                     {
                         Content = cardGrid,
                         Padding = new Wpf.Thickness(10, 9, 10, 9),
@@ -3631,8 +4103,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
                         BorderThickness = new Wpf.Thickness(isCur ? 1 : 0),
                         FocusVisualStyle = null,
                         Cursor = WpfInput.Cursors.Hand,
-                        Template = BuildRoundTemplate(10, PillHoverBrush)
-                    };
+                        Template = BuildRoundTemplate(ThemeRadius(10), PillHoverBrush)
+                    }, 1.025);
                     cardBtn.Click += (_, _) => _onAction("pickSwitchSource", curIdx);
                     _drawerContent.Children.Add(cardBtn);
                 }
@@ -3716,7 +4188,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
                         });
                         btnContent = rowDock;
                     }
-                    var chBtn = new WpfControls.Button
+                    var chBtn = AttachSpringButtonAnim(new WpfControls.Button
                     {
                         Content = btnContent,
                         Padding = _channelCardMode ? new Wpf.Thickness(10, 9, 10, 9) : new Wpf.Thickness(12, 9, 12, 9),
@@ -3726,8 +4198,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
                         BorderThickness = new Wpf.Thickness(0),
                         FocusVisualStyle = null,
                         Cursor = WpfInput.Cursors.Hand,
-                        Template = BuildRoundTemplate(10, isCur ? AccentBrush : PillHoverBrush)
-                    };
+                        Template = BuildRoundTemplate(ThemeRadius(10), isCur ? AccentBrush : PillHoverBrush)
+                    }, 1.03);
                     int pickIdx = idx;
                     chBtn.Click += (_, _) => _onAction("pickLiveChannel", pickIdx);
                     container.Children.Add(chBtn);
@@ -3802,7 +4274,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
                         FontWeight = Wpf.FontWeights.SemiBold,
                         VerticalAlignment = Wpf.VerticalAlignment.Center
                     });
-                    var dateBtn = new WpfControls.Button
+                    var dateBtn = AttachSpringButtonAnim(new WpfControls.Button
                     {
                         Content = headerDock,
                         Padding = new Wpf.Thickness(10, 8, 10, 8),
@@ -3812,8 +4284,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
                         BorderThickness = new Wpf.Thickness(0),
                         FocusVisualStyle = null,
                         Cursor = WpfInput.Cursors.Hand,
-                        Template = BuildRoundTemplate(9, PillHoverBrush)
-                    };
+                        Template = BuildRoundTemplate(ThemeRadius(9), PillHoverBrush)
+                    }, 1.02);
                     string toggleKey = dateKey;
                     dateBtn.Click += (_, _) =>
                     {
@@ -3895,10 +4367,11 @@ public sealed class MpvOverlayWindow : Wpf.Window
                                 BorderThickness = isLiveNow ? new Wpf.Thickness(1) : new Wpf.Thickness(0, 0, 0, 1),
                                 FocusVisualStyle = null,
                                 Cursor = canCatchup ? WpfInput.Cursors.Hand : WpfInput.Cursors.Arrow,
-                                Template = BuildRoundTemplate(isLiveNow ? 10 : 6, canCatchup ? PillHoverBrush : WpfMedia.Brushes.Transparent)
+                                Template = BuildRoundTemplate(ThemeRadius(isLiveNow ? 10 : 6), canCatchup ? PillHoverBrush : WpfMedia.Brushes.Transparent)
                             };
                             if (canCatchup)
                             {
+                                AttachSpringButtonAnim(rowBtn, 1.02);
                                 string key = pCatchup;
                                 rowBtn.Click += (_, _) => _onAction("pickEpg", key);
                             }
@@ -3959,7 +4432,7 @@ public sealed class MpvOverlayWindow : Wpf.Window
                 bool isSw = idx == switchingLine;
                 string label = isSw ? $"{lName} · 切换中" : (!string.IsNullOrEmpty(lStatus) ? $"{lName} · {lStatus}" : lName);
 
-                var btn = new WpfControls.Button
+                var btn = AttachSpringButtonAnim(new WpfControls.Button
                 {
                     Content = label,
                     Height = 28,
@@ -3972,8 +4445,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
                     BorderThickness = new Wpf.Thickness(0),
                     FocusVisualStyle = null,
                     Cursor = WpfInput.Cursors.Hand,
-                    Template = BuildRoundTemplate(14, isCur ? AccentBrush : PillHoverBrush)
-                };
+                    Template = BuildRoundTemplate(ThemeRadius(14), isCur ? AccentBrush : PillHoverBrush)
+                }, 1.04);
                 btn.Click += (_, _) => _onAction("pickLine", idx);
                 lineWrap.Children.Add(btn);
             }
@@ -3983,22 +4456,86 @@ public sealed class MpvOverlayWindow : Wpf.Window
         if (p.TryGetProperty("episodes", out var epsEl) && epsEl.ValueKind == JsonValueKind.Array && epsEl.GetArrayLength() > 0)
         {
             int curEp = p.TryGetProperty("epIndex", out var epiEl) ? epiEl.GetInt32() : 0;
-            _drawerContent.Children.Add(new WpfControls.TextBlock
-            {
-                Text = $"选集 ({epsEl.GetArrayLength()})",
-                Foreground = TextMutedBrush,
-                FontSize = 11.5,
-                FontWeight = Wpf.FontWeights.SemiBold,
-                Margin = new Wpf.Thickness(2, 0, 2, 8)
-            });
-            var epGrid = new WpfPrimitives.UniformGrid { Columns = 4 };
+            var epList = new List<(int Index, string Title)>();
             int eIdx = 0;
             foreach (var ep in epsEl.EnumerateArray())
             {
                 int idx = eIdx++;
                 string epTitle = ep.TryGetProperty("title", out var etp) ? (etp.GetString() ?? $"{idx + 1}") : $"{idx + 1}";
+                epList.Add((idx, epTitle));
+            }
+            int totalEps = epList.Count;
+            _drawerContent.Children.Add(new WpfControls.TextBlock
+            {
+                Text = $"选集 ({totalEps})",
+                Foreground = TextMutedBrush,
+                FontSize = 11.5,
+                FontWeight = Wpf.FontWeights.SemiBold,
+                Margin = new Wpf.Thickness(2, 0, 2, 8)
+            });
+
+            var visibleEps = epList;
+            if (totalEps > 30)
+            {
+                int chunkSize = totalEps > 300 ? 100 : 50;
+                int rangeCount = (totalEps + chunkSize - 1) / chunkSize;
+                if (_mpvEpRangeIdx < 0 || _mpvEpRangeIdx >= rangeCount || _mpvEpTotal != totalEps)
+                {
+                    _mpvEpTotal = totalEps;
+                    _mpvEpRangeIdx = Math.Clamp(curEp / chunkSize, 0, rangeCount - 1);
+                }
+                var rangeWrap = new WpfControls.WrapPanel { Margin = new Wpf.Thickness(0, 0, 0, 8) };
+                for (int rIdx = 0; rIdx < rangeCount; rIdx++)
+                {
+                    int captured = rIdx;
+                    int startIdx = rIdx * chunkSize;
+                    int endIdx = Math.Min(totalEps, (rIdx + 1) * chunkSize) - 1;
+                    int sNum = startIdx + 1;
+                    int eNum = endIdx + 1;
+                    static int TryExtractEpNum(string title)
+                    {
+                        var m = System.Text.RegularExpressions.Regex.Match(title ?? "", @"(?:第\s*0*(\d+)|(?:EP?|E)\s*0*(\d+)|^0*(\d+)(?:\D|$))", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                        if (!m.Success) return 0;
+                        string g = m.Groups[1].Success ? m.Groups[1].Value : (m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value);
+                        return int.TryParse(g, out var n) ? n : 0;
+                    }
+                    int firstN = TryExtractEpNum(epList[startIdx].Title);
+                    int lastN = TryExtractEpNum(epList[endIdx].Title);
+                    string rangeLbl = (firstN > 0 && lastN > 0) ? $"{firstN}-{lastN}" : $"{sNum}-{eNum}";
+                    bool isCurRange = rIdx == _mpvEpRangeIdx;
+                    bool hasActive = curEp >= rIdx * chunkSize && curEp < (rIdx + 1) * chunkSize;
+                    var rBtn = AttachSpringButtonAnim(new WpfControls.Button
+                    {
+                        Content = hasActive ? $"{rangeLbl} •" : rangeLbl,
+                        Height = 26,
+                        Padding = new Wpf.Thickness(10, 0, 10, 0),
+                        Margin = new Wpf.Thickness(2),
+                        FontSize = 11.5,
+                        FontWeight = isCurRange ? Wpf.FontWeights.Bold : Wpf.FontWeights.Normal,
+                        Foreground = isCurRange ? AccentTextBrush : TextPrimaryBrush,
+                        Background = isCurRange ? AccentBrush : PillBgBrush,
+                        BorderThickness = new Wpf.Thickness(0),
+                        FocusVisualStyle = null,
+                        Cursor = WpfInput.Cursors.Hand,
+                        Template = BuildRoundTemplate(ThemeRadius(13), isCurRange ? AccentBrush : PillHoverBrush)
+                    }, 1.05);
+                    rBtn.Click += (_, _) =>
+                    {
+                        _mpvEpRangeIdx = captured;
+                        RerenderLastDrawer();
+                    };
+                    rangeWrap.Children.Add(rBtn);
+                }
+                _drawerContent.Children.Add(rangeWrap);
+                int start = _mpvEpRangeIdx * chunkSize;
+                visibleEps = epList.GetRange(start, Math.Min(chunkSize, totalEps - start));
+            }
+
+            var epGrid = new WpfPrimitives.UniformGrid { Columns = visibleEps.Any(e => e.Title.Length > 10) ? 2 : 4 };
+            foreach (var (idx, epTitle) in visibleEps)
+            {
                 bool isCur = idx == curEp;
-                var btn = new WpfControls.Button
+                var btn = AttachSpringButtonAnim(new WpfControls.Button
                 {
                     Content = new WpfControls.TextBlock
                     {
@@ -4015,8 +4552,8 @@ public sealed class MpvOverlayWindow : Wpf.Window
                     BorderThickness = new Wpf.Thickness(0),
                     FocusVisualStyle = null,
                     Cursor = WpfInput.Cursors.Hand,
-                    Template = BuildRoundTemplate(15, isCur ? AccentBrush : PillHoverBrush)
-                };
+                    Template = BuildRoundTemplate(ThemeRadius(15), isCur ? AccentBrush : PillHoverBrush)
+                }, 1.05);
                 btn.Click += (_, _) => _onAction("pickEpisode", idx);
                 epGrid.Children.Add(btn);
             }
@@ -4105,11 +4642,121 @@ public sealed class MpvOverlayWindow : Wpf.Window
         };
     }
 
+    private static readonly WpfMedia.Brush GlassBorderNormalBrush = CreateFrozenBrush(56, 255, 255, 255);
+    private static readonly WpfMedia.Brush GlassBorderHoverBrush = CreateFrozenBrush(128, 255, 255, 255);
+    private static readonly WpfMedia.Brush GlassHoverOverlayBrush = CreateFrozenBrush(42, 255, 255, 255);
+
+    private static WpfMedia.SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)
+    {
+        var br = new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(a, r, g, b));
+        br.Freeze();
+        return br;
+    }
+
+    private WpfControls.Button AttachSpringButtonAnim(WpfControls.Button btn, double hoverScale = 1.08)
+    {
+        btn.RenderTransformOrigin = new Wpf.Point(0.5, 0.5);
+        var st = new WpfMedia.ScaleTransform(1.0, 1.0);
+        btn.RenderTransform = st;
+
+        var backEase = new WpfAnim.BackEase { Amplitude = 0.38, EasingMode = WpfAnim.EasingMode.EaseOut };
+        var leaveEase = new WpfAnim.CubicEase { EasingMode = WpfAnim.EasingMode.EaseOut };
+        var gelEase = new WpfAnim.CubicEase { EasingMode = WpfAnim.EasingMode.EaseOut };
+
+        btn.MouseEnter += (_, _) =>
+        {
+            if (_isPureTheme) return;
+            if (_cinemaTheme != "appletv")
+            {
+                double nfScale = Math.Min(hoverScale, 1.03);
+                var anim = new WpfAnim.DoubleAnimation(nfScale, TimeSpan.FromMilliseconds(140)) { EasingFunction = gelEase };
+                st.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, anim);
+                st.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, anim);
+                return;
+            }
+            var kx = new WpfAnim.DoubleAnimationUsingKeyFrames();
+            kx.KeyFrames.Add(new WpfAnim.EasingDoubleKeyFrame(hoverScale + 0.028, WpfAnim.KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(115)), gelEase));
+            kx.KeyFrames.Add(new WpfAnim.EasingDoubleKeyFrame(hoverScale - 0.014, WpfAnim.KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(225)), gelEase));
+            kx.KeyFrames.Add(new WpfAnim.EasingDoubleKeyFrame(hoverScale, WpfAnim.KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(330)), gelEase));
+
+            var ky = new WpfAnim.DoubleAnimationUsingKeyFrames();
+            ky.KeyFrames.Add(new WpfAnim.EasingDoubleKeyFrame(0.958, WpfAnim.KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(115)), gelEase));
+            ky.KeyFrames.Add(new WpfAnim.EasingDoubleKeyFrame(hoverScale + 0.016, WpfAnim.KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(225)), gelEase));
+            ky.KeyFrames.Add(new WpfAnim.EasingDoubleKeyFrame(hoverScale, WpfAnim.KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(330)), gelEase));
+
+            st.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, kx);
+            st.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, ky);
+        };
+        btn.MouseLeave += (_, _) =>
+        {
+            var anim = new WpfAnim.DoubleAnimation(1.0, TimeSpan.FromMilliseconds(_cinemaTheme == "appletv" && !_isPureTheme ? 180 : 120)) { EasingFunction = leaveEase };
+            st.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, anim);
+            st.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, anim);
+        };
+        btn.PreviewMouseLeftButtonDown += (_, _) =>
+        {
+            if (_cinemaTheme == "appletv" && !_isPureTheme)
+            {
+                st.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, new WpfAnim.DoubleAnimation(0.93, TimeSpan.FromMilliseconds(75)));
+                st.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, new WpfAnim.DoubleAnimation(1.04, TimeSpan.FromMilliseconds(75)));
+            }
+            else
+            {
+                var anim = new WpfAnim.DoubleAnimation(0.965, TimeSpan.FromMilliseconds(70));
+                st.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, anim);
+                st.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, anim);
+            }
+        };
+        btn.PreviewMouseLeftButtonUp += (_, _) =>
+        {
+            bool useSpring = _cinemaTheme == "appletv" && !_isPureTheme;
+            double target = btn.IsMouseOver && !_isPureTheme ? (useSpring ? hoverScale : Math.Min(hoverScale, 1.03)) : 1.0;
+            var anim = new WpfAnim.DoubleAnimation(target, TimeSpan.FromMilliseconds(useSpring ? 190 : 120)) { EasingFunction = useSpring ? backEase : leaveEase };
+            st.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, anim);
+            st.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, anim);
+        };
+        return btn;
+    }
+
+    private static void AttachIconNudge(WpfControls.Button btn, double dx)
+    {
+        if (btn.Content is not Wpf.UIElement icon) return;
+        var tt = new WpfMedia.TranslateTransform(0, 0);
+        icon.RenderTransform = tt;
+        var ease = new WpfAnim.BackEase { Amplitude = 0.4, EasingMode = WpfAnim.EasingMode.EaseOut };
+        var leaveEase = new WpfAnim.CubicEase { EasingMode = WpfAnim.EasingMode.EaseOut };
+        btn.MouseEnter += (_, _) => tt.BeginAnimation(WpfMedia.TranslateTransform.XProperty, new WpfAnim.DoubleAnimation(dx, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease });
+        btn.MouseLeave += (_, _) => tt.BeginAnimation(WpfMedia.TranslateTransform.XProperty, new WpfAnim.DoubleAnimation(0, TimeSpan.FromMilliseconds(160)) { EasingFunction = leaveEase });
+    }
+
+    private static void AttachIconScale(WpfControls.Button btn, double scale)
+    {
+        if (btn.Content is not Wpf.UIElement icon) return;
+        icon.RenderTransformOrigin = new Wpf.Point(0.5, 0.5);
+        var st = new WpfMedia.ScaleTransform(1, 1);
+        icon.RenderTransform = st;
+        var ease = new WpfAnim.BackEase { Amplitude = 0.4, EasingMode = WpfAnim.EasingMode.EaseOut };
+        var leaveEase = new WpfAnim.CubicEase { EasingMode = WpfAnim.EasingMode.EaseOut };
+        btn.MouseEnter += (_, _) =>
+        {
+            var a = new WpfAnim.DoubleAnimation(scale, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease };
+            st.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, a);
+            st.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, a);
+        };
+        btn.MouseLeave += (_, _) =>
+        {
+            var a = new WpfAnim.DoubleAnimation(1.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = leaveEase };
+            st.BeginAnimation(WpfMedia.ScaleTransform.ScaleXProperty, a);
+            st.BeginAnimation(WpfMedia.ScaleTransform.ScaleYProperty, a);
+        };
+    }
+
     private WpfControls.Button MakeSvgCircleBtn(string svgPath, double size, double iconSize, bool filled, WpfMedia.Brush? bg = null, WpfMedia.Brush? fg = null)
     {
         var b = bg ?? PillBgBrush;
         var f = fg ?? TextPrimaryBrush;
-        return new WpfControls.Button
+        var hoverBg = bg == AccentBrush ? AccentBrush : PillHoverBrush;
+        return RegisterThemedBtn(AttachSpringButtonAnim(new WpfControls.Button
         {
             Content = MakeSvgIcon(svgPath, iconSize, filled, f),
             Width = size,
@@ -4119,11 +4766,11 @@ public sealed class MpvOverlayWindow : Wpf.Window
             BorderThickness = new Wpf.Thickness(0),
             FocusVisualStyle = null,
             Cursor = WpfInput.Cursors.Hand,
-            Template = BuildRoundTemplate(size / 2, bg == AccentBrush ? AccentBrush : PillHoverBrush)
-        };
+            Template = BuildRoundTemplate(ThemeRadius(size / 2), hoverBg)
+        }, 1.09), size / 2, hoverBg);
     }
 
-    private static WpfControls.Button MakePillBtn(string text) => new()
+    private WpfControls.Button MakePillBtn(string text) => RegisterThemedBtn(AttachSpringButtonAnim(new WpfControls.Button
     {
         Content = text,
         Height = 30,
@@ -4131,24 +4778,68 @@ public sealed class MpvOverlayWindow : Wpf.Window
         FontSize = 12.5,
         FontWeight = Wpf.FontWeights.Normal,
         Foreground = TextPrimaryBrush,
-        Background = WpfMedia.Brushes.Transparent,
+        Background = PillBgBrush,
         BorderThickness = new Wpf.Thickness(0),
         FocusVisualStyle = null,
         Cursor = WpfInput.Cursors.Hand,
-        Template = BuildRoundTemplate(15, PillHoverBrush)
-    };
+        Template = BuildRoundTemplate(ThemeRadius(15), PillHoverBrush)
+    }, 1.05), 15, PillHoverBrush);
 
-    private static WpfControls.Button MakeSvgWinBtn(string svgPath) => new()
+    private static readonly WpfMedia.Brush WinBtnHoverBrush = CreateFrozenBrush(58, 255, 255, 255);
+    private static readonly WpfMedia.Brush WinCloseHoverBrush = CreateFrozenBrush(215, 232, 17, 35);
+
+    private WpfControls.Button MakeSvgWinBtn(string svgPath, bool isClose = false)
     {
-        Content = MakeSvgIcon(svgPath, 13, false, TextMutedBrush),
-        Width = 32,
-        Height = 32,
-        Background = WpfMedia.Brushes.Transparent,
-        BorderThickness = new Wpf.Thickness(0),
-        FocusVisualStyle = null,
-        Cursor = WpfInput.Cursors.Hand,
-        Template = BuildRoundTemplate(8, PillBgBrush)
-    };
+        var icon = MakeSvgIcon(svgPath, 12.5, false, TextPrimaryBrush);
+        var btn = AttachSpringButtonAnim(new WpfControls.Button
+        {
+            Content = icon,
+            Width = 30,
+            Height = 28,
+            Background = WpfMedia.Brushes.Transparent,
+            BorderThickness = new Wpf.Thickness(0),
+            FocusVisualStyle = null,
+            Cursor = WpfInput.Cursors.Hand,
+            Template = BuildWinBtnTemplate(isClose, ThemeRadius(14))
+        }, 1.10);
+        _themedWinButtons.Add((btn, isClose));
+        if (isClose)
+        {
+            icon.RenderTransformOrigin = new Wpf.Point(0.5, 0.5);
+            var rot = new WpfMedia.RotateTransform(0);
+            icon.RenderTransform = rot;
+            var ease = new WpfMedia.Animation.CubicEase { EasingMode = WpfMedia.Animation.EasingMode.EaseOut };
+            btn.MouseEnter += (_, _) => rot.BeginAnimation(WpfMedia.RotateTransform.AngleProperty, new WpfMedia.Animation.DoubleAnimation(90, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
+            btn.MouseLeave += (_, _) => rot.BeginAnimation(WpfMedia.RotateTransform.AngleProperty, new WpfMedia.Animation.DoubleAnimation(0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
+        }
+        return btn;
+    }
+
+    private static WpfControls.ControlTemplate BuildWinBtnTemplate(bool isClose, double radius = 14)
+    {
+        var tpl = new WpfControls.ControlTemplate(typeof(WpfControls.Button));
+        var root = new Wpf.FrameworkElementFactory(typeof(WpfControls.Grid));
+        root.SetValue(WpfControls.Panel.BackgroundProperty, WpfMedia.Brushes.Transparent);
+        var hov = new Wpf.FrameworkElementFactory(typeof(WpfControls.Border));
+        hov.Name = "hov";
+        hov.SetValue(WpfControls.Border.CornerRadiusProperty, new Wpf.CornerRadius(radius));
+        hov.SetValue(WpfControls.Border.BackgroundProperty, isClose ? WinCloseHoverBrush : WinBtnHoverBrush);
+        hov.SetValue(Wpf.UIElement.OpacityProperty, 0.0);
+        hov.SetValue(Wpf.UIElement.IsHitTestVisibleProperty, false);
+
+        var cp = new Wpf.FrameworkElementFactory(typeof(WpfControls.ContentPresenter));
+        cp.SetValue(WpfControls.ContentPresenter.HorizontalAlignmentProperty, Wpf.HorizontalAlignment.Center);
+        cp.SetValue(WpfControls.ContentPresenter.VerticalAlignmentProperty, Wpf.VerticalAlignment.Center);
+
+        root.AppendChild(hov);
+        root.AppendChild(cp);
+        tpl.VisualTree = root;
+
+        var trig = new Wpf.Trigger { Property = Wpf.UIElement.IsMouseOverProperty, Value = true };
+        trig.Setters.Add(new Wpf.Setter(Wpf.UIElement.OpacityProperty, 1.0, "hov"));
+        tpl.Triggers.Add(trig);
+        return tpl;
+    }
 
     private static WpfControls.ControlTemplate BuildRoundTemplate(double radius, WpfMedia.Brush hoverBg)
     {
@@ -4156,13 +4847,17 @@ public sealed class MpvOverlayWindow : Wpf.Window
         var border = new Wpf.FrameworkElementFactory(typeof(WpfControls.Border));
         border.Name = "bd";
         border.SetValue(WpfControls.Border.CornerRadiusProperty, new Wpf.CornerRadius(radius));
+        border.SetValue(WpfControls.Border.BorderThicknessProperty, new Wpf.Thickness(1));
+        border.SetValue(WpfControls.Border.BorderBrushProperty, hoverBg == WpfMedia.Brushes.Transparent ? WpfMedia.Brushes.Transparent : GlassBorderNormalBrush);
         border.SetBinding(WpfControls.Border.BackgroundProperty, new Wpf.Data.Binding("Background") { RelativeSource = new Wpf.Data.RelativeSource(Wpf.Data.RelativeSourceMode.TemplatedParent) });
 
         var grid = new Wpf.FrameworkElementFactory(typeof(WpfControls.Grid));
         var hov = new Wpf.FrameworkElementFactory(typeof(WpfControls.Border));
         hov.Name = "hov";
         hov.SetValue(WpfControls.Border.CornerRadiusProperty, new Wpf.CornerRadius(radius));
-        hov.SetValue(WpfControls.Border.BackgroundProperty, new WpfMedia.SolidColorBrush(WpfMedia.Color.FromArgb(38, 255, 255, 255)));
+        hov.SetValue(WpfControls.Border.BorderThicknessProperty, new Wpf.Thickness(1));
+        hov.SetValue(WpfControls.Border.BorderBrushProperty, GlassBorderHoverBrush);
+        hov.SetValue(WpfControls.Border.BackgroundProperty, GlassHoverOverlayBrush);
         hov.SetValue(Wpf.UIElement.OpacityProperty, 0.0);
         hov.SetValue(Wpf.UIElement.IsHitTestVisibleProperty, false);
 

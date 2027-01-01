@@ -1,4 +1,4 @@
-import { state, pushRoute, toggleFavorite } from '../core/state.js';
+import { state, pushRoute, toggleFavorite, normalizeMediaTitle } from '../core/state.js';
 import { callHost, onHostEvent, showToast, showConfirmDialog } from '../core/bridge.js';
 import { renderPosterCard, escapeHtml, escapeAttr } from '../components/poster-card.js';
 import { attachNavScrollAutoHide } from '../components/bottom-nav.js';
@@ -211,13 +211,36 @@ function isHistorySourceUsable(sid) {
   return false;
 }
 
+function resolveDetailTargetFromHistory(item) {
+  if (!item) return item;
+  if (item.originSourceId === 'tmdb' || item.sourceId === 'tmdb') {
+    return {
+      ...item,
+      sourceId: 'tmdb',
+      id: item.originId || item.id,
+      preferredPlaySourceId: item.preferredPlaySourceId || item.playSourceId || item.sourceId
+    };
+  }
+  const norm = normalizeMediaTitle(item.title);
+  if (norm) {
+    const favMatch = (state.favorites || []).find(f => f.sourceId === 'tmdb' && normalizeMediaTitle(f.title) === norm);
+    if (favMatch) {
+      return {
+        ...favMatch,
+        preferredPlaySourceId: item.playSourceId || item.sourceId || favMatch.preferredPlaySourceId
+      };
+    }
+  }
+  return item;
+}
+
 function openHistoryItemDirect(item) {
   const lines = Array.isArray(item.lines) ? item.lines : [];
   const lineIndex = Math.max(0, Math.min(Number(item.lineIndex || 0), Math.max(0, lines.length - 1)));
   const episodes = lines[lineIndex]?.episodes || [];
   const targetSid = item.playSourceId || item.sourceId;
   if (episodes.length === 0 || !isHistorySourceUsable(targetSid)) {
-    pushRoute({ name: 'detail', params: { item } });
+    pushRoute({ name: 'detail', params: { item: resolveDetailTargetFromHistory(item) } });
     return;
   }
   const epIndex = Math.max(0, Math.min(Number(item.episodeIndex || 0), episodes.length - 1));
@@ -556,10 +579,12 @@ export async function renderFavorites(root) {
     <div class="page-shell">
       <div class="page-header">
         <h1 class="page-title">${pageTitle}</h1>
-        <button class="circle-icon-btn" id="fav-more-btn" title="更多操作" aria-label="更多操作">
-          <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
-        </button>
-        ${moreMenuOpen ? `<div class="detail-more-menu" id="fav-more-menu" style="top:48px;right:100px;">${moreItemsHtml}</div>` : ''}
+        <div style="position:relative;display:inline-flex;">
+          <button class="circle-icon-btn" id="fav-more-btn" title="更多操作" aria-label="更多操作">
+            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+          </button>
+          ${moreMenuOpen ? `<div class="detail-more-menu" id="fav-more-menu" style="position:absolute;top:calc(100% + 8px);right:0;left:auto;z-index:80;">${moreItemsHtml}</div>` : ''}
+        </div>
       </div>
 
       ${!useSidebar ? `
@@ -726,7 +751,7 @@ export async function renderFavorites(root) {
   root.querySelectorAll('[data-open-detail]').forEach(btn => btn.addEventListener('click', (e) => {
     e.stopPropagation();
     const item = rawList[Number(btn.dataset.openDetail)];
-    if (item) pushRoute({ name: 'detail', params: { item } });
+    if (item) pushRoute({ name: 'detail', params: { item: seg === 'history' ? resolveDetailTargetFromHistory(item) : item } });
   }));
   root.querySelectorAll('[data-del-item]').forEach(btn => btn.addEventListener('click', async (e) => {
     e.stopPropagation();

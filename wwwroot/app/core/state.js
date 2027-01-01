@@ -1,15 +1,20 @@
 import { callHost } from './bridge.js';
 
 export const BUILD_INFO = {
-  version: '1.0.9',
-  build: '5',
-  timestamp: '2026-12-26',
-  revision: 'image-decoder-search-fix'
+  version: '1.1.0',
+  build: '1',
+  timestamp: '2027-01-01',
+  revision: 'cinema-dual-theme-proxy-web'
 };
 
 export const DEFAULT_SETTINGS = {
   themeMode: 'dark',        // dark | light | system
-  themeColor: 'purple',     // purple | blue | green | orange | rose | slate
+  themeColor: 'auto',       // auto | blue | green | purple | orange | rose
+  cinemaTheme: 'appletv',   // appletv | netflix
+  closeAction: 'ask',       // ask | tray | exit
+  lastSeenVersion: '',
+  webCinemaBookmarks: [],
+  webCinemaAutoTakeover: false,
   posterDensity: 4,         // 3 | 4 | 5
   homeSourceId: 'tmdb',
   tmdbApiKey: '',
@@ -52,14 +57,27 @@ export const DEFAULT_SETTINGS = {
   danmakuBlockKeywords: '',
   danmakuOffsetSec: 0,
   globalEpgUrl: '',
+  sidecarProxy: {
+    enabled: false,
+    mode: 'smart',      // smart | global
+    selectPolicy: 'auto', // auto (urltest) | priority | manual
+    port: 17890,
+    autoStart: true,
+    priorityNodeId: '',
+    activeNodeId: '',
+    groups: [],         // [{ id, name, type: 'subscription' | 'manual', url, updatedAt, info, collapsed, nodes }]
+    sourceRules: {},    // { [sourceId]: { mode: 'inherit' | 'direct' | 'auto' | 'node', nodeId?: '' } }
+    nodePortMap: {}     // { [nodeId]: port }
+  },
   historyEnabled: true,
   apiCacheMinutes: 15,
   imageCacheMb: 100,
   downloadConcurrency: 4,   // 2 | 4 | 6
   httpProxy: '',
-  navLayout: 'sidebar',     // sidebar
+  navLayout: 'topbar',      // topbar | sidebar
   sourceSheetLayout: 'card', // card | list | compact
   uiStyle: 'glass',         // glass | pure
+  viewTransitions: true,    // 原生 View Transitions API 一镜到底转场
   windowSizeMode: 'auto',   // auto | remember | maximized | custom
   windowCustomWidth: 1440,
   windowCustomHeight: 860,
@@ -73,48 +91,75 @@ export const DEFAULT_SETTINGS = {
 };
 
 export const THEME_COLORS = {
+  cinema: {
+    label: 'Apple 蓝',
+    dot: '#0a84ff',
+    dark: { accent: '#0a84ff', text: '#ffffff', tint: 'rgba(10,132,255,0.18)', glow: 'rgba(10,132,255,0.12)', glow2: 'rgba(90,200,250,0.06)', border: 'rgba(10,132,255,0.45)', shadow: 'rgba(10,132,255,0.28)' },
+    light: { accent: '#007aff', text: '#ffffff', tint: 'rgba(0,122,255,0.12)', glow: 'rgba(0,122,255,0.10)', glow2: 'rgba(90,200,250,0.06)', border: 'rgba(0,122,255,0.38)', shadow: 'rgba(0,122,255,0.20)' }
+  },
+  crimson: {
+    label: '莓红影院',
+    dot: '#e11d48',
+    dark: { accent: '#f43f5e', text: '#ffffff', tint: 'rgba(225,29,72,0.18)', glow: 'rgba(225,29,72,0.14)', glow2: 'rgba(159,18,57,0.08)', border: 'rgba(244,63,94,0.42)', shadow: 'rgba(225,29,72,0.30)' },
+    light: { accent: '#be123c', text: '#ffffff', tint: 'rgba(190,18,60,0.11)', glow: 'rgba(225,29,72,0.12)', glow2: 'rgba(244,63,94,0.08)', border: 'rgba(190,18,60,0.34)', shadow: 'rgba(190,18,60,0.22)' }
+  },
   purple: {
     label: '莓果紫',
     dot: '#a78bfa',
-    dark: { accent: '#c4b5fd', text: '#1a1033', tint: 'rgba(167,139,250,0.22)', glow: 'rgba(168,85,247,0.34)', glow2: 'rgba(59,130,246,0.24)', border: 'rgba(196,181,253,0.48)', shadow: 'rgba(168,85,247,0.38)' },
-    light: { accent: '#6d28d9', text: '#ffffff', tint: 'rgba(109,40,217,0.14)', glow: 'rgba(139,92,246,0.28)', glow2: 'rgba(236,72,153,0.20)', border: 'rgba(109,40,217,0.38)', shadow: 'rgba(109,40,217,0.28)' }
+    dark: { accent: '#c4b5fd', text: '#1a1033', tint: 'rgba(167,139,250,0.18)', glow: 'rgba(168,85,247,0.13)', glow2: 'rgba(59,130,246,0.08)', border: 'rgba(196,181,253,0.42)', shadow: 'rgba(168,85,247,0.30)' },
+    light: { accent: '#6d28d9', text: '#ffffff', tint: 'rgba(109,40,217,0.12)', glow: 'rgba(139,92,246,0.14)', glow2: 'rgba(236,72,153,0.10)', border: 'rgba(109,40,217,0.34)', shadow: 'rgba(109,40,217,0.24)' }
   },
   blue: {
     label: '经典蓝',
     dot: '#3b82f6',
-    dark: { accent: '#7ab8ff', text: '#061a33', tint: 'rgba(59,130,246,0.24)', glow: 'rgba(59,130,246,0.36)', glow2: 'rgba(14,165,233,0.24)', border: 'rgba(122,184,255,0.48)', shadow: 'rgba(59,130,246,0.38)' },
-    light: { accent: '#1d4ed8', text: '#ffffff', tint: 'rgba(29,78,216,0.13)', glow: 'rgba(37,99,235,0.26)', glow2: 'rgba(6,182,212,0.20)', border: 'rgba(29,78,216,0.38)', shadow: 'rgba(29,78,216,0.28)' }
+    dark: { accent: '#7ab8ff', text: '#061a33', tint: 'rgba(59,130,246,0.18)', glow: 'rgba(59,130,246,0.14)', glow2: 'rgba(14,165,233,0.08)', border: 'rgba(122,184,255,0.42)', shadow: 'rgba(59,130,246,0.30)' },
+    light: { accent: '#1d4ed8', text: '#ffffff', tint: 'rgba(29,78,216,0.11)', glow: 'rgba(37,99,235,0.14)', glow2: 'rgba(6,182,212,0.10)', border: 'rgba(29,78,216,0.34)', shadow: 'rgba(29,78,216,0.24)' }
   },
   green: {
     label: '翡翠绿',
     dot: '#10b981',
-    dark: { accent: '#5eead4', text: '#042f2e', tint: 'rgba(16,185,129,0.22)', glow: 'rgba(16,185,129,0.34)', glow2: 'rgba(6,182,212,0.22)', border: 'rgba(94,234,212,0.46)', shadow: 'rgba(16,185,129,0.36)' },
-    light: { accent: '#047857', text: '#ffffff', tint: 'rgba(4,120,87,0.13)', glow: 'rgba(16,185,129,0.26)', glow2: 'rgba(20,184,166,0.20)', border: 'rgba(4,120,87,0.38)', shadow: 'rgba(4,120,87,0.26)' }
+    dark: { accent: '#5eead4', text: '#042f2e', tint: 'rgba(16,185,129,0.18)', glow: 'rgba(16,185,129,0.13)', glow2: 'rgba(6,182,212,0.08)', border: 'rgba(94,234,212,0.40)', shadow: 'rgba(16,185,129,0.28)' },
+    light: { accent: '#047857', text: '#ffffff', tint: 'rgba(4,120,87,0.11)', glow: 'rgba(16,185,129,0.14)', glow2: 'rgba(20,184,166,0.10)', border: 'rgba(4,120,87,0.34)', shadow: 'rgba(4,120,87,0.22)' }
   },
   orange: {
     label: '琥珀橙',
     dot: '#f97316',
-    dark: { accent: '#fdba74', text: '#2a1200', tint: 'rgba(249,115,22,0.22)', glow: 'rgba(249,115,22,0.34)', glow2: 'rgba(245,158,11,0.22)', border: 'rgba(253,186,116,0.48)', shadow: 'rgba(249,115,22,0.36)' },
-    light: { accent: '#c2410c', text: '#ffffff', tint: 'rgba(194,65,12,0.13)', glow: 'rgba(249,115,22,0.26)', glow2: 'rgba(251,191,36,0.22)', border: 'rgba(194,65,12,0.38)', shadow: 'rgba(194,65,12,0.26)' }
+    dark: { accent: '#fdba74', text: '#2a1200', tint: 'rgba(249,115,22,0.18)', glow: 'rgba(249,115,22,0.13)', glow2: 'rgba(245,158,11,0.08)', border: 'rgba(253,186,116,0.40)', shadow: 'rgba(249,115,22,0.28)' },
+    light: { accent: '#c2410c', text: '#ffffff', tint: 'rgba(194,65,12,0.11)', glow: 'rgba(249,115,22,0.14)', glow2: 'rgba(251,191,36,0.10)', border: 'rgba(194,65,12,0.34)', shadow: 'rgba(194,65,12,0.22)' }
   },
   rose: {
     label: '玫瑰粉',
     dot: '#f43f5e',
-    dark: { accent: '#fda4af', text: '#2d0610', tint: 'rgba(244,63,94,0.22)', glow: 'rgba(244,63,94,0.34)', glow2: 'rgba(168,85,247,0.22)', border: 'rgba(253,164,175,0.48)', shadow: 'rgba(244,63,94,0.36)' },
-    light: { accent: '#be123c', text: '#ffffff', tint: 'rgba(190,18,60,0.13)', glow: 'rgba(244,63,94,0.26)', glow2: 'rgba(251,113,133,0.20)', border: 'rgba(190,18,60,0.38)', shadow: 'rgba(190,18,60,0.26)' }
+    dark: { accent: '#fda4af', text: '#2d0610', tint: 'rgba(244,63,94,0.18)', glow: 'rgba(244,63,94,0.13)', glow2: 'rgba(168,85,247,0.08)', border: 'rgba(253,164,175,0.40)', shadow: 'rgba(244,63,94,0.28)' },
+    light: { accent: '#be123c', text: '#ffffff', tint: 'rgba(190,18,60,0.11)', glow: 'rgba(244,63,94,0.14)', glow2: 'rgba(251,113,133,0.10)', border: 'rgba(190,18,60,0.34)', shadow: 'rgba(190,18,60,0.22)' }
+  },
+  amber: {
+    label: '琥珀金',
+    dot: '#e5a00d',
+    dark: { accent: '#e5a00d', text: '#111317', tint: 'rgba(229,160,13,0.16)', glow: 'rgba(229,160,13,0.14)', glow2: 'rgba(245,158,11,0.08)', border: 'rgba(229,160,13,0.42)', shadow: 'rgba(229,160,13,0.26)' },
+    light: { accent: '#b45309', text: '#ffffff', tint: 'rgba(180,83,9,0.12)', glow: 'rgba(180,83,9,0.10)', glow2: 'rgba(217,119,6,0.06)', border: 'rgba(180,83,9,0.36)', shadow: 'rgba(180,83,9,0.20)' }
   },
   slate: {
     label: '石墨灰',
     dot: '#64748b',
-    dark: { accent: '#e2e8f0', text: '#0f172a', tint: 'rgba(148,163,184,0.22)', glow: 'rgba(148,163,184,0.24)', glow2: 'rgba(100,116,139,0.16)', border: 'rgba(226,232,240,0.40)', shadow: 'rgba(148,163,184,0.26)' },
-    light: { accent: '#334155', text: '#ffffff', tint: 'rgba(51,65,85,0.13)', glow: 'rgba(100,116,139,0.22)', glow2: 'rgba(148,163,184,0.18)', border: 'rgba(51,65,85,0.36)', shadow: 'rgba(51,65,85,0.22)' }
+    dark: { accent: '#e2e8f0', text: '#0f172a', tint: 'rgba(148,163,184,0.18)', glow: 'rgba(148,163,184,0.10)', glow2: 'rgba(100,116,139,0.06)', border: 'rgba(226,232,240,0.34)', shadow: 'rgba(148,163,184,0.22)' },
+    light: { accent: '#334155', text: '#ffffff', tint: 'rgba(51,65,85,0.11)', glow: 'rgba(100,116,139,0.12)', glow2: 'rgba(148,163,184,0.08)', border: 'rgba(51,65,85,0.32)', shadow: 'rgba(51,65,85,0.20)' }
   }
 };
 
-const LEGACY_COLOR_ALIAS = { obsidian: 'slate', ocean: 'blue', aurora: 'green', rainbow: 'rose' };
+const LEGACY_COLOR_ALIAS = { obsidian: 'auto', cinema: 'auto', crimson: 'auto', slate: 'auto', ocean: 'blue', aurora: 'green', rainbow: 'rose' };
+const AUTO_ACCENT_BY_CINEMA = { appletv: 'cinema', netflix: 'crimson' };
+export function getThemeNativeNavLayout() {
+  return 'topbar';
+}
 export function normalizeThemeColor(key) {
+  if (!key || key === 'auto') return 'auto';
   const mapped = LEGACY_COLOR_ALIAS[key] || key;
-  return THEME_COLORS[mapped] ? mapped : 'purple';
+  if (mapped === 'auto') return 'auto';
+  return THEME_COLORS[mapped] ? mapped : 'auto';
+}
+export function resolveEffectiveThemeColor(colorKey, cinemaTheme) {
+  return AUTO_ACCENT_BY_CINEMA[cinemaTheme] || 'cinema';
 }
 
 function createDefaultSources() {
@@ -122,6 +167,7 @@ function createDefaultSources() {
     js: [],
     vod: [],
     live: [],
+    web: [],
     builtinEnabled: { tmdb: true, zhuixin: true, podcasts: true, radio: true }
   };
 }
@@ -131,6 +177,9 @@ export const state = {
   favSegment: 'favorites',
   route: null,
   routeStack: [],
+  forwardStack: [],
+  navBackStack: [],
+  navForwardStack: [],
   space: 'primary',
   hostPaths: { dataDir: '', downloadDir: '', proxyBaseUrl: '' },
   settings: { ...DEFAULT_SETTINGS },
@@ -177,6 +226,7 @@ export function notify() {
 
 export function pushRoute(route) {
   if (state.route) state.routeStack.push(state.route);
+  state.forwardStack = [];
   state.route = route;
   notify();
 }
@@ -186,13 +236,81 @@ export function replaceRoute(route) {
   notify();
 }
 
-export function popRoute() {
-  state.route = state.routeStack.pop() || null;
+export function navigateTab(nextTab, nextFavSegment = null) {
+  const curTab = state.tab;
+  const curSeg = state.favSegment;
+  if (!state.route && curTab === nextTab && (!nextFavSegment || curSeg === nextFavSegment)) return;
+  state.navBackStack.push({
+    tab: curTab,
+    favSegment: curSeg,
+    route: state.route,
+    routeStack: [...state.routeStack]
+  });
+  if (state.navBackStack.length > 30) state.navBackStack.shift();
+  state.navForwardStack = [];
+  if (nextFavSegment) state.favSegment = nextFavSegment;
+  state.tab = nextTab;
+  state.routeStack = [];
+  state.forwardStack = [];
+  state.route = null;
   notify();
+}
+
+export function popRoute() {
+  if (state.route) {
+    state.forwardStack.push(state.route);
+    state.route = state.routeStack.pop() || null;
+    notify();
+    return true;
+  }
+  if (state.navBackStack.length > 0) {
+    state.navForwardStack.push({
+      tab: state.tab,
+      favSegment: state.favSegment,
+      route: state.route,
+      routeStack: [...state.routeStack]
+    });
+    const prev = state.navBackStack.pop();
+    state.tab = prev.tab || 'discover';
+    if (prev.favSegment) state.favSegment = prev.favSegment;
+    state.routeStack = prev.routeStack || [];
+    state.forwardStack = [];
+    state.route = prev.route || null;
+    notify();
+    return true;
+  }
+  return false;
+}
+
+export function goForward() {
+  if (state.forwardStack && state.forwardStack.length > 0) {
+    if (state.route) state.routeStack.push(state.route);
+    state.route = state.forwardStack.pop() || null;
+    notify();
+    return true;
+  }
+  if (state.navForwardStack.length > 0) {
+    state.navBackStack.push({
+      tab: state.tab,
+      favSegment: state.favSegment,
+      route: state.route,
+      routeStack: [...state.routeStack]
+    });
+    const nxt = state.navForwardStack.pop();
+    state.tab = nxt.tab || 'discover';
+    if (nxt.favSegment) state.favSegment = nxt.favSegment;
+    state.routeStack = nxt.routeStack || [];
+    state.forwardStack = [];
+    state.route = nxt.route || null;
+    notify();
+    return true;
+  }
+  return false;
 }
 
 export function clearRoutes() {
   state.routeStack = [];
+  state.forwardStack = [];
   state.route = null;
   notify();
 }
@@ -203,8 +321,11 @@ export function applyThemeSettings() {
   const root = document.documentElement;
   root.dataset.theme = isLight ? 'light' : 'dark';
 
-  const colorKey = normalizeThemeColor(state.settings.themeColor);
-  const palette = THEME_COLORS[colorKey][isLight ? 'light' : 'dark'];
+  const rawCt = state.settings.cinemaTheme;
+  const ct = ['appletv', 'netflix'].includes(rawCt) ? rawCt : 'appletv';
+  if (state.settings.cinemaTheme !== ct) state.settings.cinemaTheme = ct;
+  const effectiveColor = resolveEffectiveThemeColor(state.settings.themeColor, ct);
+  const palette = THEME_COLORS[effectiveColor][isLight ? 'light' : 'dark'];
   root.style.setProperty('--accent-primary', palette.accent);
   root.style.setProperty('--accent-primary-text', palette.text);
   root.style.setProperty('--accent-tint', palette.tint);
@@ -214,10 +335,67 @@ export function applyThemeSettings() {
   root.style.setProperty('--accent-shadow', palette.shadow);
 
   const cols = Number(state.settings.posterDensity || 4);
-  const minWidth = cols >= 5 ? '122px' : (cols === 3 ? '184px' : '144px');
-  root.style.setProperty('--grid-min-card', minWidth);
+  const densityVars = cols >= 5
+    ? { grid: '122px', rail: '138px', wide: '242px' }
+    : (cols === 3 ? { grid: '184px', rail: '184px', wide: '320px' } : { grid: '148px', rail: '162px', wide: '286px' });
+  root.style.setProperty('--grid-min-card', densityVars.grid);
+  root.style.setProperty('--poster-rail-w', densityVars.rail);
+  root.style.setProperty('--wide-card-w', densityVars.wide);
   root.dataset.uiStyle = state.settings.uiStyle || 'glass';
-  root.dataset.navLayout = state.settings.navLayout || 'sidebar';
+  const navLayout = getThemeNativeNavLayout(ct);
+  state.settings.navLayout = navLayout;
+  root.dataset.navLayout = navLayout;
+  root.dataset.viewTransitions = state.settings.viewTransitions !== false ? 'on' : 'off';
+  root.dataset.cinemaTheme = ct;
+}
+
+export async function applyThemeWithTransition(mutateFn, evt = null) {
+  const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+  const root = document.documentElement;
+  if (!reduce && typeof document.startViewTransition === 'function') {
+    let x = window.innerWidth / 2;
+    let y = window.innerHeight / 2;
+    if (evt && typeof evt.clientX === 'number' && typeof evt.clientY === 'number' && (evt.clientX > 0 || evt.clientY > 0)) {
+      x = evt.clientX;
+      y = evt.clientY;
+    } else if (evt?.currentTarget?.getBoundingClientRect) {
+      const r = evt.currentTarget.getBoundingClientRect();
+      x = r.left + r.width / 2;
+      y = r.top + r.height / 2;
+    }
+    const endRadius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y)
+    );
+    root.classList.add('is-theme-switching');
+    try {
+      const vt = document.startViewTransition(() => {
+        mutateFn();
+      });
+      await vt.ready;
+      const anim = root.animate(
+        {
+          clipPath: [
+            `circle(0px at ${Math.round(x)}px ${Math.round(y)}px)`,
+            `circle(${Math.ceil(endRadius)}px at ${Math.round(x)}px ${Math.round(y)}px)`
+          ]
+        },
+        {
+          duration: 580,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          pseudoElement: '::view-transition-new(root)'
+        }
+      );
+      await Promise.all([vt.finished, anim.finished]).catch(() => {});
+      return;
+    } catch {
+      mutateFn();
+      return;
+    } finally {
+      root.classList.remove('is-theme-switching');
+    }
+  }
+  await mutateFn();
 }
 
 export async function loadInitialState() {
@@ -245,13 +423,15 @@ export async function loadInitialState() {
       callHost('storage.get', { key: 'history' }),
       callHost('storage.get', { key: 'search_history' })
     ]);
-    if (rawSettings) state.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(rawSettings), navLayout: 'sidebar' };
+    if (rawSettings) state.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(rawSettings) };
+    if (!['appletv', 'netflix'].includes(state.settings.cinemaTheme)) state.settings.cinemaTheme = 'appletv';
     if (state.settings.danmakuApi === 'https://danmu.tvfans.top') state.settings.danmakuApi = '';
     if (rawSources) {
       const parsed = JSON.parse(rawSources);
       state.sources = {
         ...createDefaultSources(),
         ...parsed,
+        web: Array.isArray(parsed.web) ? parsed.web : [],
         builtinEnabled: { ...createDefaultSources().builtinEnabled, ...(parsed.builtinEnabled || {}) }
       };
     }

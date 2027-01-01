@@ -1,4 +1,6 @@
-import { state, notify, pushHistory, saveSettings, popRoute, clearRoutes, normalizeMediaTitle, THEME_COLORS, normalizeThemeColor } from '../core/state.js';
+import { state, notify, pushHistory, updateFavoritePreferredSource, saveSettings, popRoute, clearRoutes, normalizeMediaTitle, THEME_COLORS, normalizeThemeColor, resolveEffectiveThemeColor } from '../core/state.js';
+import { syncDetailMountedSource } from './detail.js';
+import { svgIcon } from '../components/icons.js';
 import { callHost, onHostEvent, showToast } from '../core/bridge.js';
 import { findSourceById, resolveJsSourcePlay, loadJsSourceDetail, loadJsSourceProgrammes, buildMediaProxyUrl, registerMemoryHls, updateMemoryHls, invokeMediaPlaylist, invokeJsSource, createSourceHlsLoader, searchJsSource, parseVodResponse } from '../core/source-runtime.js';
 import { groupProgrammesByDate, getReminders, toggleReminder, loadXmltvProgrammes, testLineLatency } from '../core/m3u.js';
@@ -7,6 +9,7 @@ import { scoreMatchCandidate } from '../core/matcher.js';
 import { logDiag, formatSourceError } from '../core/diagnostics.js';
 import { escapeHtml } from '../components/poster-card.js';
 import { setActiveSettingsSection } from './settings.js';
+import { refreshLiquidGlass } from '../components/liquid-glass.js';
 
 const SVG_PREV = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="19 20 9 12 19 4 19 20"/><rect x="5" y="4" width="2.5" height="16" rx="1"/></svg>`;
 const SVG_NEXT = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"/><rect x="16.5" y="4" width="2.5" height="16" rx="1"/></svg>`;
@@ -21,8 +24,11 @@ const SVG_EXIT_FULL = `<svg width="15" height="15" viewBox="0 0 24 24" fill="non
 
 let activePlayerCleanup = null;
 let activePlayerParams = null;
+let drawerEpRangeIdx = -1;
+let drawerEpQuery = '';
 
 export function disposeActivePlayer() {
+  window.__mhtPlayerHandleBack = null;
   document.getElementById('dm-pick-panel')?.remove();
   callHost('mpv.danmakuClear', {}).catch(() => {});
   if (activePlayerCleanup) {
@@ -39,8 +45,14 @@ export function renderPlayer(root, params) {
   }
   disposeActivePlayer();
   activePlayerParams = params;
+  callHost('webView.hide', { stopMedia: true }).catch(() => {});
+  window.__mhtPauseBgAudio?.();
 
   const item = params.item;
+  const origSourceId = item.originSourceId || item.sourceId;
+  const origId = item.originId || item.id;
+  const origDetailKey = `${origSourceId}:${origId}`;
+  const curItemKey = `${item.sourceId}:${item.id}`;
   let lines = params.lines || [{ name: '默认线路', episodes: params.episodes || [] }];
   let lineIndex = params.lineIndex || 0;
   let episodes = lines[lineIndex]?.episodes || params.episodes || [];
@@ -53,7 +65,7 @@ export function renderPlayer(root, params) {
   let playbackRate = Number(state.settings.defaultSpeed || 1.0);
   let aspectMode = state.settings.aspectMode || 'fit'; // fit | crop | stretch | pan
   let danmakuOn = !!state.settings.danmakuEnabled;
-  let engine = state.settings.playerEngine || 'web'; // web | mpv | mpv_hw
+  let engine = (params.preferredEngine && state.hostPaths?.mpvAvailable) ? params.preferredEngine : (state.settings.playerEngine || 'web'); // web | mpv | mpv_hw
   let geekOn = !!state.settings.geekOverlay;
   let locked = false;
   let topMost = false;
@@ -211,15 +223,16 @@ export function renderPlayer(root, params) {
     return lastValidPlaySec;
   };
 
-  const saveProgress = (force = false) => {
+  const saveProgress = (force = false, allowZeroPos = false) => {
+    if (item.sourceId === 'web_cinema' || String(item.sourceId || '').startsWith('web_')) return;
     const rawPos = item.isLive ? 0 : Math.floor(getCurTime());
     const rawDur = item.isLive ? 0 : Math.floor(getDurTime());
-    if (!item.isLive && rawDur <= 0) {
+    if (!item.isLive && !allowZeroPos && rawDur <= 0) {
       if (!force || lastValidPlaySec <= 3) return;
     }
-    const curPos = item.isLive ? 0 : ((rawDur > 0 && rawPos > 2) ? rawPos : lastValidPlaySec);
+    const curPos = item.isLive ? 0 : ((rawDur > 0 && rawPos > 2) ? rawPos : (lastValidPlaySec > 0 ? lastValidPlaySec : (allowZeroPos ? 1 : 0)));
     if (!item.isLive && !force && curPos <= 2) return;
-    if (!item.isLive && curPos <= 0) return;
+    if (!item.isLive && !allowZeroPos && curPos <= 0) return;
     pushHistory({
       ...item,
       sourceId: item.sourceId,
@@ -254,8 +267,8 @@ export function renderPlayer(root, params) {
       ov.className = 'pl-status-overlay is-visible is-interactive';
       ov.innerHTML = `
         <div class="pl-spinner"></div>
-        <div id="pl-loading-text" style="font-size:13.5px;color:var(--text-primary);">${escapeHtml(text)}</div>
-        <button class="pl-pill-btn" id="pl-load-back" style="margin-top:4px;height:30px;opacity:.82;">返回</button>
+        <div id="pl-loading-text" style="font-size:13.5px;color:#f5f5f7;">${escapeHtml(text)}</div>
+        <button class="pl-pill-btn" id="pl-load-back" style="margin-top:4px;height:30px;color:#ffffff;background:rgba(255,255,255,0.14);border:1px solid rgba(255,255,255,0.22);">返回</button>
       `;
       ov.querySelector('#pl-load-back')?.addEventListener('click', () => {
         disposeActivePlayer();
@@ -366,12 +379,12 @@ export function renderPlayer(root, params) {
           ` : ''}
 
           <div class="player-hud-top" style="${engine !== 'web' ? 'display:none;' : (locked ? 'opacity:0;pointer-events:none;' : '')}">
-            <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;">
-              <button class="circle-icon-btn" id="pl-back" aria-label="返回" style="width:36px;height:36px;flex:0 0 auto;">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+              <button class="circle-icon-btn" id="pl-back" data-lg="pl-back" data-lg-radius="999" data-lg-bezel="12" data-lg-scale="28" aria-label="返回" style="width:38px;height:38px;flex:0 0 auto;">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
               </button>
-              <div style="min-width:0;display:flex;align-items:center;gap:8px;">
-                <span id="pl-title-text" style="font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              <div class="pl-title-pill" data-lg="pl-title" data-lg-radius="999" data-lg-bezel="14" data-lg-scale="28" style="min-width:0;display:inline-flex;align-items:center;gap:8px;max-width:min(580px,62vw);">
+                <span id="pl-title-text" style="font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
                   ${escapeHtml(item.title)} · ${escapeHtml(ep.title || '正片')}${catchupRange ? ' (回看)' : ''}
                 </span>
                 ${lineName ? `<span class="pill-tag" style="flex:0 0 auto;">${escapeHtml(lineName)}</span>` : ''}
@@ -379,13 +392,13 @@ export function renderPlayer(root, params) {
             </div>
             <div class="player-ctrl-group" style="flex:0 0 auto;">
               <span class="pl-clock" id="pl-clock">${fmtClock()}</span>
-              <button class="pl-pill-btn" id="pl-more-opts">更多</button>
+              <button class="pl-pill-btn" id="pl-more-opts" data-lg="pl-more" data-lg-radius="999" data-lg-bezel="12" data-lg-scale="26">更多</button>
             </div>
           </div>
 
           <button class="pl-lock-btn" id="pl-lock" style="${engine !== 'web' ? 'display:none;' : ''}" title="${locked ? '解锁播放器' : '锁定播放器'}">${locked ? SVG_LOCK : SVG_UNLOCK}</button>
 
-          <div class="player-hud-bottom" style="${engine !== 'web' ? 'display:none;' : (locked ? 'opacity:0;pointer-events:none;' : '')}">
+          <div class="player-hud-bottom" data-lg="player-dock" data-lg-radius="28" data-lg-bezel="20" data-lg-scale="26" data-lg-blur="3" style="${engine !== 'web' ? 'display:none;' : (locked ? 'opacity:0;pointer-events:none;' : '')}">
             <div class="player-seek-row">
               <span id="pl-cur" style="font-size:12px;min-width:44px;font-variant-numeric:tabular-nums;">00:00</span>
               <div class="player-seek-track" id="pl-seek-track">
@@ -406,6 +419,7 @@ export function renderPlayer(root, params) {
                 <div style="display:flex;align-items:center;gap:6px;margin-left:6px;color:var(--text-secondary);">
                   ${SVG_VOL}
                   <input id="pl-vol" type="range" min="0" max="1" step="0.05" value="${currentVolume}" style="width:76px;accent-color:var(--accent-primary);cursor:pointer;" />
+                  <span id="pl-vol-pct" style="font-size:11.5px;color:rgba(255,255,255,0.82);min-width:34px;font-variant-numeric:tabular-nums;">${Math.round(currentVolume * 100)}%</span>
                 </div>
               </div>
               <div class="player-ctrl-group">
@@ -426,8 +440,7 @@ export function renderPlayer(root, params) {
                   <button class="pl-pill-btn" id="pl-engine">${engineLabel}</button>
                   <div class="pl-popover-menu" id="pl-engine-menu"></div>
                 </div>
-                ${!item.isLive ? `<button class="pl-pill-btn ${drawerOpen && drawerTab === 'sources' ? 'is-active' : ''}" id="pl-switch-src">换源</button>` : ''}
-                <button class="pl-pill-btn ${drawerOpen && drawerTab !== 'sources' ? 'is-active' : ''}" id="pl-drawer-toggle">${item.isLive ? '节目单' : '选集'}</button>
+                <button class="pl-pill-btn ${drawerOpen ? 'is-active' : ''}" id="pl-drawer-toggle">${item.isLive ? '节目单' : '选集 / 换源'}</button>
                 <button class="circle-icon-btn" id="pl-topmost" style="width:32px;height:32px;${topMost ? 'background:var(--accent-primary);color:var(--accent-primary-text);' : ''}" title="置顶小窗">${SVG_PIP}</button>
                 <button class="circle-icon-btn" id="pl-fullscreen" style="width:32px;height:32px;" title="${isFullscreen ? '退出全屏 (Esc)' : '全屏 (F)'}">${isFullscreen ? SVG_EXIT_FULL : SVG_FULL}</button>
               </div>
@@ -444,6 +457,7 @@ export function renderPlayer(root, params) {
     `;
 
     bindEvents();
+    refreshLiquidGlass();
     loadCurrentStream();
   };
 
@@ -477,6 +491,8 @@ export function renderPlayer(root, params) {
       if (currentVolume > 0) preMuteVolume = currentVolume;
       const volSlider = root.querySelector('#pl-vol');
       if (volSlider) volSlider.value = String(currentVolume);
+      const volPctEl = root.querySelector('#pl-vol-pct');
+      if (volPctEl) volPctEl.textContent = `${Math.round(currentVolume * 100)}%`;
       if (engine !== 'web') {
         const boost = Number(state.settings.audioBoost || 100);
         callHost('mpv.setProp', { name: 'volume', value: String(Math.round(currentVolume * boost)) });
@@ -494,13 +510,43 @@ export function renderPlayer(root, params) {
       else setVolume(preMuteVolume > 0.05 ? preMuteVolume : 0.8, false);
     };
 
+    const switchToEpisode = (targetIdx) => {
+      if (targetIdx < 0) {
+        showOsd('已是第一集');
+        return;
+      }
+      if (targetIdx >= episodes.length) {
+        showOsd('已是最后一集');
+        return;
+      }
+      if (targetIdx === epIndex) return;
+      if (!item.isLive) saveProgress(true);
+      cancelAutoNext();
+      catchupRange = null;
+      epIndex = targetIdx;
+      lastValidPlaySec = 0;
+      resolvedStreams = [];
+      streamIndex = 0;
+      pendingSeekSec = 0;
+      nextPromptDismissed = false;
+      if (!item.isLive) saveProgress(true, true);
+      const ep = episodes[epIndex] || {};
+      const epLabel = ep.title || `第 ${epIndex + 1} 集`;
+      const titleEl = root.querySelector('#pl-title-text');
+      if (titleEl) titleEl.textContent = `${item.title} · ${ep.title || '正片'}`;
+      loadCurrentStream(false);
+      updateDrawer(true);
+      syncMpvOverlay();
+      showOsd(`正在播放：${epLabel}`);
+    };
+
     const stepSpeed = (dir) => {
       const rates = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
       let idx = rates.indexOf(playbackRate);
       if (idx < 0) idx = 2;
       idx = Math.max(0, Math.min(rates.length - 1, idx + dir));
       playbackRate = rates[idx];
-      setRate(playbackRate);
+      setRate(playbackRate, true);
       const spBtn = root.querySelector('#pl-speed');
       if (spBtn) spBtn.textContent = `${playbackRate}x`;
       showOsd(`倍速 ${playbackRate}x`);
@@ -744,8 +790,8 @@ export function renderPlayer(root, params) {
           toggleBtn?.click();
           showOsd(mpvState.paused ? '继续播放' : '已暂停');
           break;
-        case 'prev': root.querySelector('#pl-prev')?.click(); break;
-        case 'next': root.querySelector('#pl-next')?.click(); break;
+        case 'prev': switchToEpisode(epIndex - 1); break;
+        case 'next': switchToEpisode(epIndex + 1); break;
         case 'nextConfirm': confirmAutoNext(); break;
         case 'nextCancel': cancelAutoNext(); break;
         case 'seek': seekTo(Number(act.value || 0)); break;
@@ -780,7 +826,7 @@ export function renderPlayer(root, params) {
         case 'selectSpeed': {
           const r = Number(act.value || 1);
           playbackRate = r;
-          setRate(playbackRate);
+          setRate(playbackRate, true);
           const spBtn = root.querySelector('#pl-speed');
           if (spBtn) spBtn.textContent = `${playbackRate}x`;
           showOsd(`倍速 ${playbackRate}x`);
@@ -825,11 +871,13 @@ export function renderPlayer(root, params) {
             if (!item.isLive) saveProgress(true);
             cancelAutoNext();
             epIndex = eIdx;
+            lastValidPlaySec = 0;
             resolvedStreams = [];
             streamIndex = 0;
             catchupRange = null;
             pendingSeekSec = 0;
             nextPromptDismissed = false;
+            if (!item.isLive) saveProgress(true, true);
             const ep = episodes[epIndex] || {};
             const titleEl = root.querySelector('#pl-title-text');
             if (titleEl) titleEl.textContent = `${item.title} · ${ep.title || '正片'}`;
@@ -1251,6 +1299,30 @@ export function renderPlayer(root, params) {
       if (moreDropdownOpen && !e.target.closest('#pl-more-dropdown') && !e.target.closest('#pl-more-opts')) closeMoreDropdown();
       if (switchDropdownOpen && !e.target.closest('#pl-switch-dropdown') && !e.target.closest('#pl-switch-src')) closeSwitchDropdown();
     };
+    window.__mhtPlayerHandleBack = () => {
+      if (openPopoverTag) {
+        closeAllPopovers();
+        return true;
+      }
+      if (moreDropdownOpen) {
+        closeMoreDropdown();
+        return true;
+      }
+      if (switchDropdownOpen) {
+        closeSwitchDropdown();
+        return true;
+      }
+      if (drawerOpen) {
+        drawerOpen = false;
+        updateDrawer(false);
+        syncMpvOverlay();
+        return true;
+      }
+      saveProgress(true);
+      disposeActivePlayer();
+      popRoute();
+      return true;
+    };
     document.addEventListener('click', onDocClick);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -1279,6 +1351,7 @@ export function renderPlayer(root, params) {
       locked = !locked;
       const topHud = root.querySelector('.player-hud-top');
       const botHud = root.querySelector('.player-hud-bottom');
+      refreshLiquidGlass();
       const lockBtn = root.querySelector('#pl-lock');
       if (topHud) {
         topHud.style.opacity = locked ? '0' : '';
@@ -1351,6 +1424,10 @@ export function renderPlayer(root, params) {
     }
 
     function openBottomListMenu(tag) {
+      if (drawerOpen) {
+        drawerOpen = false;
+        updateDrawer(false);
+      }
       if (openPopoverTag === tag) { closeAllPopovers(); return; }
       closeAllPopovers();
       closeMoreDropdown();
@@ -1391,7 +1468,7 @@ export function renderPlayer(root, params) {
           selected: playbackRate === r,
           onPick: () => {
             playbackRate = r;
-            setRate(playbackRate);
+            setRate(playbackRate, true);
             trigger.textContent = `${playbackRate}x`;
             showOsd(`倍速 ${playbackRate}x`);
           }
@@ -1456,6 +1533,9 @@ export function renderPlayer(root, params) {
     root.querySelector('#pl-engine')?.addEventListener('click', (e) => { e.stopPropagation(); openBottomListMenu('engine'); });
 
     root.querySelector('#pl-drawer-toggle')?.addEventListener('click', () => {
+      closeAllPopovers();
+      closeMoreDropdown();
+      closeSwitchDropdown();
       if (drawerOpen && drawerTab === 'sources') {
         drawerTab = item.isLive ? 'epg' : 'episodes';
         updateDrawer(false);
@@ -1467,6 +1547,9 @@ export function renderPlayer(root, params) {
     });
     root.querySelector('#pl-edge-handle')?.addEventListener('click', (e) => {
       e.stopPropagation();
+      closeAllPopovers();
+      closeMoreDropdown();
+      closeSwitchDropdown();
       drawerOpen = !drawerOpen;
       updateDrawer(true);
       bumpHud();
@@ -1474,6 +1557,7 @@ export function renderPlayer(root, params) {
     root.querySelector('#pl-fullscreen')?.addEventListener('click', () => toggleFullscreenPlayer());
     root.querySelector('#pl-danmaku')?.addEventListener('click', () => {
       danmakuOn = !danmakuOn;
+      saveSettings({ danmakuEnabled: danmakuOn }, true);
       showToast(danmakuOn ? '弹幕已开启' : '弹幕已关闭');
       root.querySelector('#pl-danmaku')?.classList.toggle('is-active', danmakuOn);
       if (!danmakuOn) {
@@ -1495,6 +1579,10 @@ export function renderPlayer(root, params) {
     });
     root.querySelector('#pl-more-opts')?.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (drawerOpen) {
+        drawerOpen = false;
+        updateDrawer(false);
+      }
       closeAllPopovers();
       closeSwitchDropdown();
       if (moreDropdownOpen) { closeMoreDropdown(); bumpHud(); }
@@ -1516,18 +1604,10 @@ export function renderPlayer(root, params) {
     });
 
     root.querySelector('#pl-prev')?.addEventListener('click', () => {
-      if (epIndex > 0) {
-        saveProgress(true); cancelAutoNext(); catchupRange = null;
-        resolvedStreams = []; streamIndex = 0; pendingSeekSec = 0; nextPromptDismissed = false;
-        epIndex--; draw();
-      }
+      switchToEpisode(epIndex - 1);
     });
     root.querySelector('#pl-next')?.addEventListener('click', () => {
-      if (epIndex < episodes.length - 1) {
-        saveProgress(true); cancelAutoNext(); catchupRange = null;
-        resolvedStreams = []; streamIndex = 0; pendingSeekSec = 0; nextPromptDismissed = false;
-        epIndex++; draw();
-      }
+      switchToEpisode(epIndex + 1);
     });
     root.querySelector('#pl-vol')?.addEventListener('input', (e) => {
       setVolume(Number(e.target.value));
@@ -1714,12 +1794,14 @@ export function renderPlayer(root, params) {
       const nextEp = Number(btn.dataset.plEp);
       if (nextEp === epIndex) return;
       lastDrawerScrollTop = (drawerEl.querySelector('.pl-drawer-scroll') || drawerEl).scrollTop;
-      saveProgress(true);
+      if (!item.isLive) saveProgress(true);
       epIndex = nextEp;
+      lastValidPlaySec = 0;
       resolvedStreams = [];
       streamIndex = 0;
       catchupRange = null;
       pendingSeekSec = 0;
+      if (!item.isLive) saveProgress(true, true);
       if (!item.isLive && state.settings.rememberProgress) {
         const epTitle = episodes[epIndex]?.title || '';
         const histMatch = state.history.find(h =>
@@ -1738,6 +1820,35 @@ export function renderPlayer(root, params) {
       loadCurrentStream();
       syncMpvOverlay();
     }));
+    drawerEl.querySelectorAll('[data-pl-ep-range]').forEach(btn => btn.addEventListener('click', () => {
+      drawerEpRangeIdx = Number(btn.dataset.plEpRange);
+      updateDrawer(false);
+    }));
+    const plEpInp = drawerEl.querySelector('#pl-ep-search');
+    if (plEpInp) {
+      plEpInp.addEventListener('input', (e) => {
+        drawerEpQuery = e.target.value;
+        const pos = plEpInp.selectionStart || drawerEpQuery.length;
+        updateDrawer(false);
+        const next = root.querySelector('#pl-ep-search');
+        if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+      });
+      plEpInp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          const num = parseInt(drawerEpQuery.trim(), 10);
+          if (num > 0 && num <= episodes.length) {
+            const chunk = episodes.length > 300 ? 100 : 50;
+            drawerEpQuery = '';
+            drawerEpRangeIdx = Math.max(0, Math.floor((num - 1) / chunk));
+            updateDrawer(false);
+          }
+        }
+      });
+    }
+    drawerEl.querySelector('#pl-ep-search-clear')?.addEventListener('click', () => {
+      drawerEpQuery = '';
+      updateDrawer(false);
+    });
     drawerEl.querySelector('#pl-drawer-close')?.addEventListener('click', () => {
       drawerOpen = false;
       updateDrawer(true);
@@ -2086,12 +2197,13 @@ export function renderPlayer(root, params) {
     }
   }
 
-  function setRate(r) {
+  function setRate(r, persist = false) {
     if (engine !== 'web') callHost('mpv.setProp', { name: 'speed', value: String(r) });
     else {
       const v = root.querySelector('#video-el');
       if (v) v.playbackRate = r;
     }
+    if (persist) saveSettings({ defaultSpeed: r }, true);
   }
 
   async function refreshCurrentSourceDetailAndMatchEp() {
@@ -2154,8 +2266,17 @@ export function renderPlayer(root, params) {
     movieEndedDismissed = false;
     currentNativeDanmaku = null;
     cleanup(true);
+    callHost('webView.hide', { stopMedia: true }).catch(() => {});
+    window.__mhtPauseBgAudio?.();
     const video = root.querySelector('#video-el');
     if (!video || isStale()) return;
+    if (engine !== 'web') {
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch { }
+    }
 
     if (episodes.length === 0 && params.lazyLiveDetail && params.sourceData) {
       setStatusOverlay('loading', '正在连接频道...');
@@ -2245,7 +2366,15 @@ export function renderPlayer(root, params) {
         clearTimeout(slowHintTimer);
         if (isStale()) return;
         const msg = formatSourceError(e);
-        if (!opts.detailRefreshed && !item.isLive && /媒体地址|超时|timeout|403|404|失效|过期|未获取到|空/i.test(msg)) {
+        const retryCount = Number(opts.retryCount || 0);
+        if (retryCount < 2 && /超时|timeout|sending the request|network|connection|reset|socket|EOF|TLS|SSL|ECONN|502|503|504/i.test(msg)) {
+          resolvedStreams = [];
+          setStatusOverlay('loading', retryCount === 0 ? '网络波动，正在自动重试...' : '正在再次重试连接...');
+          await new Promise(r => setTimeout(r, 450));
+          if (!isStale()) return loadCurrentStream(false, { ...opts, retryCount: retryCount + 1 });
+          return;
+        }
+        if (!opts.detailRefreshed && !item.isLive && /媒体地址|超时|timeout|sending the request|403|404|502|503|失效|过期|未获取到|空/i.test(msg)) {
           setStatusOverlay('loading', '播放地址已过期，正在刷新剧集信息...');
           const refreshed = await refreshCurrentSourceDetailAndMatchEp();
           if (isStale()) return;
@@ -2255,13 +2384,6 @@ export function renderPlayer(root, params) {
             prefetchedPlayMap.clear();
             return loadCurrentStream(false, { ...opts, detailRefreshed: true });
           }
-        }
-        if (autoRetry && /超时|timeout/i.test(msg)) {
-          resolvedStreams = [];
-          setStatusOverlay('loading', '首次连接较慢，正在自动重试...');
-          await new Promise(r => setTimeout(r, 400));
-          if (!isStale()) return loadCurrentStream(false, opts);
-          return;
         }
         logDiag('error', 'play', msg);
         setStatusOverlay('error', msg);
@@ -2363,7 +2485,8 @@ export function renderPlayer(root, params) {
       }
     } else if (rawUrl) {
       const baseProxy = buildMediaProxyUrl(rawUrl, headers);
-      playUrl = adFilter ? `${baseProxy}&adFilter=1` : baseProxy;
+      const forceDirect = state.settings.sidecarProxy?.sourceRules?.[item.sourceId]?.mode === 'direct';
+      playUrl = `${baseProxy}${adFilter ? '&adFilter=1' : ''}${forceDirect ? '&direct=1' : ''}`;
       isHls = /\.m3u8(\?|$|#)/i.test(rawUrl) || /mpegurl|hls/i.test(mimeType);
     }
 
@@ -2425,7 +2548,8 @@ export function renderPlayer(root, params) {
       }
 
       mpvState = { paused: false, timePos: pendingSeekSec || 0, duration: 0, bufferedEnd: 0, width: 0, height: 0, dropped: 0 };
-      const useProxyUrl = !decryptionKey && Boolean(manifest || (adFilter && isHls) || (item.isLive && headers && Object.keys(headers).length > 0));
+      const isWebCinema = Boolean(params.fromWebCinema || item.sourceId === 'web_cinema' || String(item.sourceId || '').startsWith('web_'));
+      const useProxyUrl = !decryptionKey && Boolean(isWebCinema || manifest || (adFilter && isHls) || (item.isLive && headers && Object.keys(headers).length > 0));
       const ok = await callHost('mpv.play', {
         url: useProxyUrl ? playUrl : mpvTargetUrl,
         headers: useProxyUrl ? {} : mpvHeaders,
@@ -3328,11 +3452,47 @@ export function renderPlayer(root, params) {
       const exactSec = getEffectivePlaySec();
       if (isSwitchStale()) return;
 
-      Object.assign(item, nextItemPatch, { playSourceId: nextItemPatch.sourceId || item.sourceId, lines: newLines });
+      Object.assign(item, nextItemPatch, {
+        playSourceId: nextItemPatch.sourceId || item.sourceId,
+        playSourceName: m.sub || '',
+        preferredPlaySourceId: nextItemPatch.sourceId || item.sourceId,
+        preferredPlaySourceName: m.sub || '',
+        lines: newLines
+      });
       lines = newLines;
       lineIndex = targetLineIdx;
       episodes = lines[lineIndex].episodes;
       epIndex = targetEpIdx;
+
+      const nextSrcId = nextItemPatch.sourceId || item.sourceId;
+      const syncPatch = {
+        sourceId: nextSrcId,
+        sourceName: m.sub || '',
+        lines: newLines,
+        activeLine: targetLineIdx
+      };
+      syncDetailMountedSource(origDetailKey, syncPatch);
+      if (curItemKey !== origDetailKey) syncDetailMountedSource(curItemKey, syncPatch);
+      for (const r of state.routeStack || []) {
+        if (r?.name === 'detail' && r.params?.item) {
+          r.params.item.preferredPlaySourceId = nextSrcId;
+          r.params.item.preferredPlaySourceName = m.sub || '';
+          r.params.item.lines = newLines;
+        }
+      }
+      updateFavoritePreferredSource({ sourceId: origSourceId, id: origId }, {
+        preferredPlaySourceId: nextSrcId,
+        preferredPlaySourceName: m.sub || '',
+        lines: newLines
+      }).catch(() => {});
+      if (curItemKey !== origDetailKey) {
+        updateFavoritePreferredSource({ sourceId: item.sourceId, id: item.id }, {
+          preferredPlaySourceId: nextSrcId,
+          preferredPlaySourceName: m.sub || '',
+          lines: newLines
+        }).catch(() => {});
+      }
+      saveProgress(true, true);
       resolvedStreams = nextResolved;
       streamIndex = nextStreamIdx;
       catchupRange = null;
@@ -3760,9 +3920,13 @@ export function renderPlayer(root, params) {
       : '';
     const extremeLag = Boolean(item.isLive && !catchupRange && mpvState.duration > 60 && (mpvState.duration - mpvState.timePos) > 45);
     const liveBehind = Boolean(item.isLive && (catchupRange || userLiveShifted || extremeLag));
-    const colorEntry = THEME_COLORS[normalizeThemeColor(state.settings.themeColor)]?.dark || THEME_COLORS.purple.dark;
+    const ct = state.settings.cinemaTheme || 'appletv';
+    const effColor = resolveEffectiveThemeColor(state.settings.themeColor, ct);
+    const colorEntry = THEME_COLORS[effColor]?.dark || THEME_COLORS.cinema.dark;
     callHost('mpv.updateOverlay', {
       title: `${item.title} · ${ep.title || '正片'}${catchupRange ? ' (回看)' : ''}`,
+      cinemaTheme: ct,
+      isPure: (state.settings.uiStyle || 'glass') === 'pure',
       accentHex: colorEntry.accent,
       accentTextHex: colorEntry.text,
       lineName: lines[lineIndex]?.name || '',
@@ -3773,7 +3937,7 @@ export function renderPlayer(root, params) {
       isFullscreen,
       drawerOpen,
       drawerTab,
-      drawerLabel: item.isLive ? '节目单' : '选集',
+      drawerLabel: item.isLive ? '节目单' : '选集 / 换源',
       enhancePreset: state.settings.enhancePreset || 'raw',
       enhanceDeband: Boolean(state.settings.enhanceDeband),
       enhanceRtxHdr: Boolean(state.settings.enhanceRtxHdr),
@@ -4008,6 +4172,12 @@ export function renderPlayer(root, params) {
     if (titleEl) titleEl.textContent = `${item.title} · ${episodes[epIndex]?.title || '正片'}`;
     const lineTag = root.querySelector('.player-hud-top .pill-tag');
     if (lineTag) lineTag.textContent = lines[lineIndex]?.name || '';
+    syncDetailMountedSource(origDetailKey, { activeLine: lineIndex, lines });
+    if (curItemKey !== origDetailKey) syncDetailMountedSource(curItemKey, { activeLine: lineIndex, lines });
+    for (const r of state.routeStack || []) {
+      if (r?.name === 'detail' && r.params?.item) r.params.item.lines = lines;
+    }
+    if (!item.isLive) saveProgress(true, true);
     updateDrawer(true);
     await loadCurrentStream(false);
     syncMpvOverlay();
@@ -4172,7 +4342,21 @@ function renderDrawer(lines, lineIndex, episodes, epIndex, item, drawerTab, epgG
             ` : ''}
           </div>
         `).join('')}
-      ` : `
+      ` : (() => {
+        const epTotal = episodes.length;
+        const isSuperLong = epTotal > 30;
+        const chunk = epTotal > 300 ? 100 : 50;
+        const rangeCount = isSuperLong ? Math.ceil(epTotal / chunk) : 1;
+        const activeRange = (drawerEpRangeIdx >= 0 && drawerEpRangeIdx < rangeCount) ? drawerEpRangeIdx : Math.floor(Math.max(0, epIndex) / chunk);
+        const dq = drawerEpQuery.trim().toLowerCase();
+        let entries = episodes.map((e, idx) => ({ e, idx }));
+        if (dq) {
+          entries = entries.filter(x => String(x.e.title || '').toLowerCase().includes(dq) || String(x.idx + 1) === dq);
+        } else if (isSuperLong) {
+          entries = entries.slice(activeRange * chunk, (activeRange + 1) * chunk);
+        }
+        const isWide = entries.some(x => String(x.e.title || '').length > 10);
+        return `
       <div class="pl-drawer-scroll">
       ${lines.length > 1 ? `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
@@ -4193,10 +4377,38 @@ function renderDrawer(lines, lineIndex, episodes, epIndex, item, drawerTab, epgG
           }).join('')}
         </div>
       ` : ''}
-        <div class="episode-grid">
-          ${episodes.map((e, idx) => `<button class="episode-chip ${idx === epIndex ? 'is-active' : ''}" data-pl-ep="${idx}">${escapeHtml(e.title)}</button>`).join('')}
-        </div>
-      `}
+        ${epTotal > 12 ? `
+          <div class="ep-jump-box" style="width:100%;margin-bottom:10px;">
+            ${svgIcon('search', 13)}
+            <input id="pl-ep-search" type="text" value="${escapeHtml(drawerEpQuery)}" placeholder="跳集/搜集号..." aria-label="搜集号" />
+            ${dq ? `<button type="button" id="pl-ep-search-clear" class="ep-jump-clear" aria-label="清空">${svgIcon('close', 12)}</button>` : ''}
+          </div>
+        ` : ''}
+        ${(isSuperLong && !dq) ? (() => {
+          const extractEpNum = (epObj) => {
+            const m = String(epObj?.title || '').match(/(?:第\s*0*(\d+)|(?:EP?|E)\s*0*(\d+)|^0*(\d+)(?:\D|$))/i);
+            return m ? Number(m[1] || m[2] || m[3] || 0) : 0;
+          };
+          return `
+          <div class="ep-range-bar" style="margin-bottom:10px;">
+            ${Array.from({ length: rangeCount }, (_, rIdx) => {
+              const startIdx = rIdx * chunk;
+              const endIdx = Math.min(epTotal, (rIdx + 1) * chunk) - 1;
+              const s = startIdx + 1;
+              const end = endIdx + 1;
+              const firstN = extractEpNum(episodes[startIdx]);
+              const lastN = extractEpNum(episodes[endIdx]);
+              const lbl = (firstN > 0 && lastN > 0) ? `${firstN}-${lastN}` : `${s}-${end}`;
+              return `<button type="button" class="ep-range-pill ${rIdx === activeRange ? 'is-active' : ''}" data-pl-ep-range="${rIdx}">${lbl}</button>`;
+            }).join('')}
+          </div>`;
+        })() : ''}
+        <div class="episode-grid ${isWide ? 'is-wide-ep-grid' : ''}">
+          ${entries.length === 0
+            ? `<div style="grid-column:1/-1;padding:18px 0;text-align:center;font-size:12px;color:var(--text-muted);">未找到匹配剧集</div>`
+            : entries.map(({ e, idx }) => `<button class="episode-chip ${idx === epIndex ? 'is-active' : ''}" data-pl-ep="${idx}" title="${escapeHtml(e.title)}">${escapeHtml(e.title)}</button>`).join('')}
+        </div>`;
+      })()}
       </div>
     </aside>
   `;

@@ -5,6 +5,11 @@ import { showToast } from '../core/bridge.js';
 
 const audioEl = new Audio();
 audioEl.preload = 'auto';
+window.__mhtPauseBgAudio = () => {
+  try {
+    if (!audioEl.paused) audioEl.pause();
+  } catch { }
+};
 
 const MINI_POS_KEY = 'mht_mini_audio_pos';
 
@@ -448,26 +453,37 @@ export function updateMiniBar() {
   } else {
     const dock = document.getElementById('sb-audio-dock');
     if (dock) dock.classList.remove('has-docked', 'is-drop-ready');
-    bar.className = 'mini-aud-float';
+    bar.className = 'mini-aud-edge-dock';
     const appEl = document.getElementById('app');
     if (bar.parentElement !== appEl) appEl?.appendChild(bar);
-
     bar.style.cssText = '';
-    if (pos.x !== null && pos.y !== null) {
-      const clamped = clampMiniPosition(pos.x, pos.y, 280, 52);
-      bar.style.left = `${clamped.x}px`;
-      bar.style.top = `${clamped.y}px`;
-    } else {
-      bar.style.left = `${Math.max(24, Math.round((window.innerWidth - 280) / 2))}px`;
-      bar.style.top = `${Math.max(60, window.innerHeight - 78)}px`;
-    }
 
     bar.innerHTML = `
-      <div class="mini-aud-cover">${renderAudioCoverHtml(cover, title, isLive, audioState.playing, true)}</div>
-      <span class="mini-aud-float-title" title="${escapeAttr(title)}">${escapeHtml(title)}</span>
-      <button id="mini-aud-tog" class="mini-aud-icon-btn" title="播放/暂停">${audioState.playing ? SVG.pause : SVG.play}</button>
-      <button id="mini-aud-cls" class="mini-aud-icon-btn" title="关闭">✕</button>
+      <div class="mini-aud-eq ${audioState.playing ? '' : 'is-paused'}" aria-hidden="true">
+        <span></span><span></span><span></span><span></span>
+      </div>
+      <div class="mini-aud-edge-expand">
+        <span class="mini-aud-float-title" title="${escapeAttr(title)}">${escapeHtml(title)}</span>
+        <button id="mini-aud-tog" class="mini-aud-icon-btn" title="播放/暂停">${audioState.playing ? SVG.pause : SVG.play}</button>
+        <button id="mini-aud-cls" class="mini-aud-icon-btn" title="关闭">✕</button>
+      </div>
     `;
+    bar.onpointerdown = null;
+    bar.onclick = (e) => {
+      if (e.target.closest('#mini-aud-tog')) {
+        if (audioEl.paused) audioEl.play();
+        else audioEl.pause();
+        return;
+      }
+      if (e.target.closest('#mini-aud-cls')) {
+        audioEl.pause();
+        audioState.item = null;
+        updateMiniBar();
+        return;
+      }
+      pushRoute({ name: 'audio', params: { item: audioState.item } });
+    };
+    return;
   }
 
   let dragStartX = 0;

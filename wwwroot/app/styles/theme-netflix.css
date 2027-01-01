@@ -1,0 +1,1028 @@
+/* ==========================================================================
+   Theme 2: Netflix（严格隔离于 html[data-cinema-theme="netflix"]）
+   零毛玻璃 · 硬核深炭/浅灰 · #E50914 奈飞红 · TOP 10 巨幕 · 利落直边
+   ========================================================================== */
+
+html[data-cinema-theme="netflix"] {
+  --nf-ease: cubic-bezier(0.2, 0, 0, 1);
+  --nf-red: #e50914;
+}
+
+html[data-cinema-theme="netflix"][data-theme="dark"] {
+  --bg-canvas: #09090b;
+  --bg-surface: #141418;
+  --bg-surface-2: #1f1f25;
+  --bg-sidebar: #0e0e11;
+  --bg-topbar-scrolled: rgba(9, 9, 11, 0.96);
+  --accent-primary: #e50914;
+  --accent-primary-text: #ffffff;
+  --accent-tint: rgba(229, 9, 20, 0.16);
+  --accent-border: rgba(229, 9, 20, 0.42);
+  --accent-shadow: rgba(229, 9, 20, 0.28);
+  --nf-stroke: rgba(255, 255, 255, 0.36);
+  --nf-stroke-hover: rgba(255, 255, 255, 0.94);
+  --nf-card-bg: #141418;
+  --nf-card-border: rgba(255, 255, 255, 0.10);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] {
+  --bg-canvas: #f4f4f6;
+  --bg-surface: #ffffff;
+  --bg-surface-2: #e7e7ec;
+  --bg-sidebar: #ffffff;
+  --bg-topbar-scrolled: rgba(244, 244, 246, 0.96);
+  --accent-primary: #e50914;
+  --accent-primary-text: #ffffff;
+  --accent-tint: rgba(229, 9, 20, 0.12);
+  --accent-border: rgba(229, 9, 20, 0.38);
+  --accent-shadow: rgba(229, 9, 20, 0.20);
+  --nf-stroke: rgba(17, 24, 39, 0.34);
+  --nf-stroke-hover: rgba(17, 24, 39, 0.78);
+  --nf-card-bg: #ffffff;
+  --nf-card-border: rgba(17, 24, 39, 0.10);
+}
+
+/* 顶栏：左对齐扁平文字导航 + 红色字标（仅 Hero 页叠加暗幕白字，非 Hero 浅色页保持高对比深色文字） */
+html[data-cinema-theme="netflix"] .cinema-topbar {
+  background: transparent;
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+  border-bottom: none;
+  box-shadow: none;
+}
+html[data-cinema-theme="netflix"] .app-shell.is-win-over-hero .cinema-topbar:not(.is-scrolled) {
+  background: linear-gradient(180deg, rgba(9, 9, 11, 0.72) 0%, rgba(9, 9, 11, 0.22) 62%, transparent 100%);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell.is-win-over-hero .cinema-topbar:not(.is-scrolled) .cinema-nf-tab {
+  color: rgba(255, 255, 255, 0.80);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell.is-win-over-hero .cinema-topbar:not(.is-scrolled) .cinema-nf-tab:hover,
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell.is-win-over-hero .cinema-topbar:not(.is-scrolled) .cinema-nf-tab.is-active {
+  color: #ffffff;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell.is-win-over-hero .cinema-topbar:not(.is-scrolled) .cinema-source-pill,
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell.is-win-over-hero .cinema-topbar:not(.is-scrolled) .glass-icon-btn {
+  background: rgba(20, 20, 24, 0.56);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell:not(.is-win-over-hero) .cinema-topbar {
+  background: rgba(244, 244, 246, 0.96);
+  border-bottom: 1px solid rgba(17, 24, 39, 0.08);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell:not(.is-win-over-hero) .cinema-nf-tab {
+  color: #4b5563;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell:not(.is-win-over-hero) .cinema-nf-tab:hover,
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell:not(.is-win-over-hero) .cinema-nf-tab.is-active {
+  color: #111318;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell:not(.is-win-over-hero) .cinema-source-pill,
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell:not(.is-win-over-hero) .glass-icon-btn {
+  background: #ffffff;
+  border: 1px solid rgba(17, 24, 39, 0.14);
+  color: #111318;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell.is-win-over-hero .win-controls {
+  background: rgba(20, 20, 24, 0.42);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell.is-win-over-hero .win-btn {
+  color: #ffffff;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell:not(.is-win-over-hero) .win-controls {
+  background: #ffffff;
+  border-color: rgba(17, 24, 39, 0.14);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .app-shell:not(.is-win-over-hero) .win-btn {
+  color: #111318;
+}
+html[data-cinema-theme="netflix"] .cinema-topbar.is-scrolled {
+  background: var(--bg-topbar-scrolled);
+  border-bottom: 1px solid var(--border-subtle);
+}
+html[data-cinema-theme="netflix"] .cinema-nf-wordmark {
+  font-size: 17px;
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  color: #e50914;
+}
+html[data-cinema-theme="netflix"] .cinema-nf-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 18px;
+  margin-left: 12px;
+}
+html[data-cinema-theme="netflix"] .cinema-nf-tab {
+  position: relative;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 5px 2px;
+}
+html[data-cinema-theme="netflix"] .cinema-nf-tab:hover {
+  color: var(--text-primary);
+}
+html[data-cinema-theme="netflix"] .cinema-nf-tab.is-active {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+html[data-cinema-theme="netflix"] .cinema-nf-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 2px;
+  background: #e50914;
+  box-shadow: 0 0 10px rgba(229, 9, 20, 0.85);
+}
+
+/* 窗口三键：轻透微圆角 + #E50914 关闭 */
+html[data-cinema-theme="netflix"] .win-controls {
+  top: 14px;
+  right: 16px;
+  height: 34px;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .win-controls {
+  background: rgba(17, 24, 39, 0.06);
+  border-color: rgba(17, 24, 39, 0.10);
+}
+html[data-cinema-theme="netflix"] .win-btn {
+  width: 30px;
+  height: 26px;
+  border-radius: 4px;
+  color: var(--text-primary);
+}
+html[data-cinema-theme="netflix"] .win-btn:hover {
+  background: var(--bg-pill-hover);
+}
+html[data-cinema-theme="netflix"] .win-btn-close:hover {
+  background: #e50914;
+  color: #ffffff;
+}
+
+/* 按钮与卡片：6px / 8px 利落风格 */
+html[data-cinema-theme="netflix"] .poster-thumb,
+html[data-cinema-theme="netflix"] .cw-thumb,
+html[data-cinema-theme="netflix"] .set-card,
+html[data-cinema-theme="netflix"] .sheet-card,
+html[data-cinema-theme="netflix"] .detail-card {
+  border-radius: 8px;
+}
+html[data-cinema-theme="netflix"] .btn-primary-pill,
+html[data-cinema-theme="netflix"] .btn-tonal-pill,
+html[data-cinema-theme="netflix"] .chip-btn,
+html[data-cinema-theme="netflix"] .episode-chip,
+html[data-cinema-theme="netflix"] .seg-control,
+html[data-cinema-theme="netflix"] .seg-btn,
+html[data-cinema-theme="netflix"] .cinema-source-pill,
+html[data-cinema-theme="netflix"] .glass-icon-btn,
+html[data-cinema-theme="netflix"] .cinema-btn-play,
+html[data-cinema-theme="netflix"] .cinema-btn-glass {
+  border-radius: 6px;
+  backdrop-filter: none;
+}
+
+/* Netflix Hero + 今日 TOP 10 大数字 */
+html[data-cinema-theme="netflix"] .hero-immersive-stage.is-cinema-fullbleed {
+  margin: 0 0 10px;
+  padding: 0;
+}
+html[data-cinema-theme="netflix"] .hero-immersive-stage.is-cinema-fullbleed .hero-backdrop-wrap {
+  height: clamp(480px, 68vh, 660px);
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+  padding: 96px 40px 44px;
+}
+html[data-cinema-theme="netflix"] .hero-immersive-stage.is-cinema-fullbleed .hero-backdrop-img,
+html[data-cinema-theme="netflix"] .detail-hero-banner.is-fullbleed-cinema .detail-backdrop-banner img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 16%;
+}
+html[data-cinema-theme="netflix"][data-theme="dark"] .hero-feather-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(20, 20, 20, 0.16) 0%, transparent 18%, transparent 46%, rgba(20, 20, 20, 0.28) 62%, rgba(20, 20, 20, 0.72) 82%, var(--bg-canvas) 100%),
+    linear-gradient(90deg, var(--bg-canvas) 0%, rgba(20, 20, 20, 0.80) 24%, rgba(20, 20, 20, 0.34) 48%, transparent 74%);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .hero-feather-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, transparent 0%, transparent 60%, rgba(244, 244, 246, 0.28) 76%, rgba(244, 244, 246, 0.82) 90%, #f4f4f6 100%),
+    radial-gradient(ellipse 56% 58% at 18% 58%, rgba(12, 12, 15, 0.62) 0%, rgba(12, 12, 15, 0.28) 48%, transparent 76%);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .hero-title-text,
+html[data-cinema-theme="netflix"][data-theme="light"] .detail-hero-title {
+  color: #ffffff;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.58);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .hero-overview,
+html[data-cinema-theme="netflix"][data-theme="light"] .hero-meta-row,
+html[data-cinema-theme="netflix"][data-theme="light"] .detail-hero-inline-desc,
+html[data-cinema-theme="netflix"][data-theme="light"] .detail-hero-banner.is-fullbleed-cinema .detail-hero-tagline,
+html[data-cinema-theme="netflix"][data-theme="light"] .detail-hero-banner.is-fullbleed-cinema .detail-hero-sub,
+html[data-cinema-theme="netflix"][data-theme="light"] .detail-hero-banner.is-fullbleed-cinema .detail-hero-meta {
+  color: rgba(255, 255, 255, 0.90) !important;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .hero-dot {
+  background: rgba(17, 24, 39, 0.28);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .hero-dot.is-active {
+  background: #e50914;
+}
+html[data-cinema-theme="netflix"] .cinema-nf-kicker {
+  padding: 2px 8px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: #e50914;
+  color: #ffffff;
+  letter-spacing: 0.04em;
+}
+html[data-cinema-theme="netflix"] .cinema-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+html[data-cinema-theme="netflix"] .cinema-btn-play {
+  height: 42px;
+  padding: 0 24px;
+  border: none;
+  background: #ffffff;
+  color: #09090b;
+  font-size: 13.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .cinema-btn-play {
+  background: #e50914;
+  color: #ffffff;
+}
+html[data-cinema-theme="netflix"] .cinema-btn-glass {
+  height: 42px;
+  padding: 0 18px;
+  background: rgba(109, 109, 110, 0.56);
+  border: 1px solid transparent;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+html[data-cinema-theme="netflix"] .nf-top10-slot {
+  display: flex;
+  align-items: flex-end;
+  flex: 0 0 auto;
+}
+html[data-cinema-theme="netflix"] .nf-top10-digit {
+  font-family: Impact, 'Arial Black', system-ui, sans-serif;
+  font-size: 112px;
+  line-height: 0.78;
+  letter-spacing: -0.06em;
+  color: var(--bg-canvas);
+  -webkit-text-stroke: 2.5px var(--nf-stroke);
+  margin-right: -14px;
+  z-index: 1;
+  user-select: none;
+  pointer-events: none;
+  transition: -webkit-text-stroke-color 180ms ease;
+}
+html[data-cinema-theme="netflix"] .nf-top10-slot:hover .nf-top10-digit {
+  -webkit-text-stroke-color: var(--nf-stroke-hover);
+}
+html[data-cinema-theme="netflix"] .nf-top10-slot .poster-card {
+  position: relative;
+  z-index: 2;
+  flex: 0 0 152px;
+  width: 152px;
+}
+html[data-cinema-theme="netflix"] .cw-progress span {
+  background: var(--accent-primary);
+}
+
+/* ==========================================================================
+   Netflix 暗夜影院：全站硬核实体化重构（零毛玻璃 · 零 Q 弹 · 机械阻尼）
+   ========================================================================== */
+
+/* 1. 详情页彻底重构：全出血剧照 + 隐藏竖版海报 + 2行简介 + 40px 对齐栅格 */
+html[data-cinema-theme="netflix"] .detail-hero-banner.is-fullbleed-cinema {
+  min-height: clamp(460px, 62vh, 600px);
+  padding: 112px 40px 38px;
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+html[data-cinema-theme="netflix"] .detail-hero-banner.is-fullbleed-cinema .detail-backdrop-banner::after {
+  display: none;
+}
+html[data-cinema-theme="netflix"] .detail-hero-poster {
+  display: none;
+}
+html[data-cinema-theme="netflix"] .detail-hero-banner.is-fullbleed-cinema .detail-hero-body {
+  max-width: 660px;
+}
+html[data-cinema-theme="netflix"] .detail-hero-banner.is-fullbleed-cinema .detail-hero-title {
+  font-size: clamp(32px, 4vw, 48px);
+  font-weight: 900;
+  letter-spacing: -0.025em;
+  line-height: 1.08;
+}
+html[data-cinema-theme="netflix"] .detail-hero-inline-desc {
+  max-width: 580px;
+  font-size: 13.5px;
+  line-height: 1.62;
+  color: rgba(255, 255, 255, 0.86);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 4px;
+}
+html[data-cinema-theme="netflix"] .detail-hero-banner.is-fullbleed-cinema .pill-tag {
+  border-radius: 4px;
+  padding: 3px 10px;
+  font-weight: 700;
+}
+html[data-cinema-theme="netflix"] .detail-hero-banner.is-fullbleed-cinema .pill-tag:not(.pill-tag-gold) {
+  background: rgba(24, 24, 28, 0.72) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  color: #f4f4f6 !important;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .detail-hero-banner.is-fullbleed-cinema .pill-tag:not(.pill-tag-gold) {
+  background: rgba(255, 255, 255, 0.90) !important;
+  border-color: rgba(17, 24, 39, 0.12) !important;
+  color: #111318 !important;
+}
+html[data-cinema-theme="netflix"] .detail-hero-banner.is-fullbleed-cinema .pill-tag-gold {
+  background: rgba(245, 184, 65, 0.18) !important;
+  border: 1px solid rgba(245, 184, 65, 0.45) !important;
+  color: #ffd670 !important;
+}
+html[data-cinema-theme="netflix"] .detail-hero-actions .btn-primary-pill {
+  height: 44px;
+  padding: 0 26px;
+  border-radius: 6px;
+  background: #ffffff !important;
+  color: #09090b !important;
+  font-weight: 800;
+  border: 1px solid #ffffff;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .detail-hero-actions .btn-primary-pill {
+  background: #e50914 !important;
+  color: #ffffff !important;
+  border-color: #e50914;
+}
+html[data-cinema-theme="netflix"] .detail-hero-actions .btn-tonal-pill {
+  height: 44px;
+  padding: 0 20px;
+  border-radius: 6px;
+  background: rgba(109, 109, 110, 0.48) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  color: #ffffff !important;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .detail-hero-actions .btn-tonal-pill {
+  background: rgba(255, 255, 255, 0.90) !important;
+  border-color: rgba(17, 24, 39, 0.14) !important;
+  color: #111318 !important;
+}
+html[data-cinema-theme="netflix"] .detail-body {
+  padding-left: 40px;
+  padding-right: 40px;
+  gap: 20px;
+}
+html[data-cinema-theme="netflix"] .detail-overview-grid {
+  align-items: stretch;
+  border-top: none;
+  padding-top: 0;
+  gap: 20px;
+}
+html[data-cinema-theme="netflix"] .detail-card,
+html[data-cinema-theme="netflix"] .detail-overview-grid .detail-card {
+  padding: 20px 24px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  background: var(--nf-card-bg);
+  border: 1px solid var(--nf-card-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+  height: 100%;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .detail-card,
+html[data-cinema-theme="netflix"][data-theme="light"] .detail-overview-grid .detail-card {
+  box-shadow: 0 2px 10px rgba(17, 24, 39, 0.05);
+}
+html[data-cinema-theme="netflix"] .episode-chip,
+html[data-cinema-theme="netflix"] .ep-range-pill {
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .episode-chip,
+html[data-cinema-theme="netflix"][data-theme="light"] .ep-range-pill {
+  background: #f4f4f6;
+  border-color: rgba(17, 24, 39, 0.10);
+  color: #111318;
+}
+html[data-cinema-theme="netflix"] .episode-chip:not(.is-active):hover,
+html[data-cinema-theme="netflix"] .ep-range-pill:not(.is-active):hover {
+  border-color: rgba(255, 255, 255, 0.45);
+  background: rgba(255, 255, 255, 0.12);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .episode-chip:not(.is-active):hover,
+html[data-cinema-theme="netflix"][data-theme="light"] .ep-range-pill:not(.is-active):hover {
+  border-color: rgba(229, 9, 20, 0.45);
+  background: #ffffff;
+  color: #111318;
+}
+html[data-cinema-theme="netflix"] .episode-chip.is-active,
+html[data-cinema-theme="netflix"] .ep-range-pill.is-active,
+html[data-cinema-theme="netflix"] .episode-chip.is-active:hover,
+html[data-cinema-theme="netflix"] .ep-range-pill.is-active:hover {
+  background: #e50914 !important;
+  border-color: #e50914 !important;
+  color: #ffffff !important;
+}
+html[data-cinema-theme="netflix"] .ep-jump-box {
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .ep-jump-box {
+  background: #ffffff;
+  border-color: rgba(17, 24, 39, 0.14);
+}
+html[data-cinema-theme="netflix"] .detail-scroll-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  display: inline-grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+html[data-cinema-theme="netflix"] .detail-more-menu {
+  top: 66px;
+  right: 138px;
+  border-radius: 8px;
+  background: #18181c;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.56);
+  backdrop-filter: none;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .detail-more-menu {
+  background: #ffffff;
+  border-color: rgba(17, 24, 39, 0.12);
+}
+
+/* 2. 首页轨道边距 + 卡片悬停亮边框 */
+html[data-cinema-theme="netflix"] .discover-rail-section,
+html[data-cinema-theme="netflix"] .chips-scroller,
+html[data-cinema-theme="netflix"] .page-shell {
+  padding-left: 40px;
+  padding-right: 40px;
+}
+html[data-cinema-theme="netflix"] .page-header .page-title {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+html[data-cinema-theme="netflix"] .chips-scroller .chip-btn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .chips-scroller .chip-btn {
+  background: #ffffff;
+  border-color: rgba(17, 24, 39, 0.12);
+  color: #111318;
+}
+html[data-cinema-theme="netflix"] .chips-scroller .chip-btn.is-active {
+  background: #e50914;
+  border-color: #e50914;
+  color: #ffffff;
+}
+html[data-cinema-theme="netflix"] .poster-card,
+html[data-cinema-theme="netflix"] .cw-card {
+  transition: transform 180ms var(--nf-ease);
+}
+html[data-cinema-theme="netflix"] .poster-thumb,
+html[data-cinema-theme="netflix"] .cw-thumb {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: border-color 180ms var(--nf-ease), box-shadow 180ms var(--nf-ease);
+}
+html[data-cinema-theme="netflix"] .poster-card:hover .poster-thumb,
+html[data-cinema-theme="netflix"] .cw-card:hover .cw-thumb {
+  border-color: rgba(255, 255, 255, 0.45);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .poster-card:hover .poster-thumb,
+html[data-cinema-theme="netflix"][data-theme="light"] .cw-card:hover .cw-thumb {
+  border-color: rgba(229, 9, 20, 0.45);
+  box-shadow: 0 12px 28px rgba(17, 24, 39, 0.14);
+}
+html[data-cinema-theme="netflix"] .dl-card,
+html[data-cinema-theme="netflix"] .dl-series-card,
+html[data-cinema-theme="netflix"] .empty-state {
+  border-radius: 8px;
+  background: var(--nf-card-bg);
+  border: 1px solid var(--nf-card-border);
+}
+
+/* 3. 设置页硬核改造：去渐变底图标 + 左侧红条选中态 + 硬边卡片与表单 */
+html[data-cinema-theme="netflix"] .settings-nav {
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--nf-card-border);
+}
+html[data-cinema-theme="netflix"] .settings-nav-item {
+  position: relative;
+  border-radius: 6px;
+  transition: background-color 150ms var(--nf-ease), color 150ms var(--nf-ease);
+}
+html[data-cinema-theme="netflix"] .settings-nav-item .row-icon-box {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: var(--text-secondary) !important;
+  box-shadow: none;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .settings-nav-item .row-icon-box {
+  background: rgba(17, 24, 39, 0.06) !important;
+}
+html[data-cinema-theme="netflix"] .settings-nav-item.is-active {
+  background: rgba(229, 9, 20, 0.14);
+  color: #ffffff;
+  box-shadow: inset 3px 0 0 #e50914;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .settings-nav-item.is-active {
+  background: rgba(229, 9, 20, 0.10);
+  color: #e50914;
+}
+html[data-cinema-theme="netflix"] .settings-nav-item.is-active .row-icon-box {
+  background: rgba(229, 9, 20, 0.22) !important;
+  color: #e50914 !important;
+}
+html[data-cinema-theme="netflix"] .set-card {
+  border-radius: 8px;
+  background: var(--nf-card-bg);
+  border: 1px solid var(--nf-card-border);
+}
+html[data-cinema-theme="netflix"] .set-subtab {
+  border-radius: 6px;
+}
+html[data-cinema-theme="netflix"] .set-subtab.is-active {
+  background: #e50914;
+  border-color: #e50914;
+  color: #ffffff;
+}
+html[data-cinema-theme="netflix"] .theme-preview-card {
+  border-radius: 8px;
+}
+html[data-cinema-theme="netflix"] .theme-preview-card.is-active {
+  border-color: #e50914;
+  box-shadow: 0 0 0 1px #e50914;
+}
+
+/* 4. 播放页 + 全站表单 / 弹出菜单 / 侧边抽屉硬核实体对齐 */
+html[data-cinema-theme="netflix"] .player-hud-bottom {
+  border-radius: 0;
+  background: linear-gradient(180deg, transparent 0%, rgba(12, 12, 14, 0.96) 45%);
+}
+html[data-cinema-theme="netflix"] .player-seek-fill,
+html[data-cinema-theme="netflix"] .pl-mini-fill {
+  background: #e50914;
+}
+html[data-cinema-theme="netflix"] .player-drawer.is-floating {
+  border-radius: 8px;
+  background: #141418;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: none;
+  animation: nfDrawerIn 200ms var(--nf-ease) both;
+}
+html[data-cinema-theme="netflix"] .pl-popover-menu,
+html[data-cinema-theme="netflix"] .pl-more-dropdown,
+html[data-cinema-theme="netflix"] .modal-card,
+html[data-cinema-theme="netflix"] .app-dialog,
+html[data-cinema-theme="netflix"] .cmdk-box,
+html[data-cinema-theme="netflix"] .pc-ctx-menu {
+  border-radius: 8px;
+  background: #18181c;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.62);
+  backdrop-filter: none;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .pl-popover-menu,
+html[data-cinema-theme="netflix"][data-theme="light"] .pl-more-dropdown,
+html[data-cinema-theme="netflix"][data-theme="light"] .modal-card,
+html[data-cinema-theme="netflix"][data-theme="light"] .app-dialog,
+html[data-cinema-theme="netflix"][data-theme="light"] .cmdk-box,
+html[data-cinema-theme="netflix"][data-theme="light"] .pc-ctx-menu {
+  background: #ffffff;
+  border-color: rgba(17, 24, 39, 0.12);
+  box-shadow: 0 18px 40px rgba(17, 24, 39, 0.16);
+}
+html[data-cinema-theme="netflix"] .pl-pill-btn {
+  border-radius: 6px;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .pl-status-overlay,
+html[data-cinema-theme="netflix"][data-theme="light"] .player-shell {
+  color: #ffffff;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .pl-status-overlay .pl-pill-btn,
+html[data-cinema-theme="netflix"][data-theme="light"] .player-shell .pl-pill-btn {
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .pl-status-overlay .pl-pill-btn:hover,
+html[data-cinema-theme="netflix"][data-theme="light"] .player-shell .pl-pill-btn:hover {
+  background: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .pl-status-overlay .pl-pill-btn.is-active,
+html[data-cinema-theme="netflix"][data-theme="light"] .player-shell .pl-pill-btn.is-active {
+  background: #e50914;
+  border-color: #e50914;
+  color: #ffffff;
+}
+html[data-cinema-theme="netflix"] .search-pill-box,
+html[data-cinema-theme="netflix"] .search-input-wrap,
+html[data-cinema-theme="netflix"] .cs-trigger,
+html[data-cinema-theme="netflix"] .set-input,
+html[data-cinema-theme="netflix"] .set-textarea {
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+html[data-cinema-theme="netflix"] .set-textarea {
+  padding: 10px 14px;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .search-pill-box,
+html[data-cinema-theme="netflix"][data-theme="light"] .search-input-wrap,
+html[data-cinema-theme="netflix"][data-theme="light"] .cs-trigger,
+html[data-cinema-theme="netflix"][data-theme="light"] .set-input,
+html[data-cinema-theme="netflix"][data-theme="light"] .set-textarea {
+  background: #ffffff;
+  border: 1px solid rgba(17, 24, 39, 0.16);
+  color: #111318;
+}
+html[data-cinema-theme="netflix"] .search-pill-box:focus-within,
+html[data-cinema-theme="netflix"] .search-input-wrap:focus-within,
+html[data-cinema-theme="netflix"] .cs-trigger.is-open,
+html[data-cinema-theme="netflix"] .set-input:focus,
+html[data-cinema-theme="netflix"] .set-textarea:focus {
+  border-color: #e50914;
+  box-shadow: 0 0 0 2px rgba(229, 9, 20, 0.22);
+}
+html[data-cinema-theme="netflix"] .cs-popover {
+  border-radius: 8px;
+  padding: 5px;
+  background: #18181c;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: none;
+  animation: nfPopIn 170ms var(--nf-ease) both;
+}
+html[data-cinema-theme="netflix"] .cs-popover.is-closing {
+  animation: nfPopOut 120ms ease-in forwards;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .cs-popover {
+  background: #ffffff;
+  border: 1px solid rgba(17, 24, 39, 0.14);
+}
+html[data-cinema-theme="netflix"] .cs-option {
+  border-radius: 5px;
+}
+html[data-cinema-theme="netflix"] .cs-option.is-selected,
+html[data-cinema-theme="netflix"] .cs-option.is-selected .cs-check {
+  color: #e50914;
+}
+html[data-cinema-theme="netflix"] .cinema-source-drawer {
+  border-radius: 8px;
+  background: #141418;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: none;
+  transition: transform 190ms var(--nf-ease), opacity 160ms ease, visibility 190ms ease;
+}
+html[data-cinema-theme="netflix"] .cinema-source-drawer.is-open {
+  transition: transform 220ms var(--nf-ease), opacity 180ms ease, visibility 0ms;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .cinema-source-drawer {
+  background: #ffffff;
+  border: 1px solid rgba(17, 24, 39, 0.12);
+}
+html[data-cinema-theme="netflix"] .pc-sb-item {
+  border-radius: 6px;
+}
+html[data-cinema-theme="netflix"] .pc-sb-item.is-active {
+  background: rgba(229, 9, 20, 0.16);
+  color: #ffffff;
+  box-shadow: inset 3px 0 0 #e50914;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .pc-sb-item.is-active {
+  background: rgba(229, 9, 20, 0.10);
+  color: #e50914;
+  font-weight: 700;
+}
+
+/* Netflix 2025 顶层 Portal 悬停放大预览卡 */
+.nf-hover-portal {
+  position: fixed;
+  z-index: 950;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.65);
+  transform-origin: center center;
+  transform: scale(0.95);
+  opacity: 0;
+  transition: transform 200ms var(--nf-ease), opacity 150ms ease;
+  pointer-events: auto;
+}
+.nf-hover-portal.is-open {
+  transform: scale(1.14);
+  opacity: 1;
+}
+.nf-hover-portal-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #09090b;
+  overflow: hidden;
+}
+.nf-hover-portal-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.nf-hover-portal-body {
+  padding: 10px 12px 12px;
+}
+.nf-hover-portal-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 7px;
+}
+.nf-hover-portal-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-2);
+  color: var(--text-primary);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+.nf-hover-portal-btn.is-play {
+  background: #ffffff;
+  color: #09090b;
+  border-color: #ffffff;
+}
+.nf-hover-portal-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nf-hover-portal-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ==========================================================================
+   5. Netflix 硬核机械动效（快准稳无过冲 · 导航红线 · 实体微抬）
+   ========================================================================== */
+@keyframes nfPopIn {
+  from { opacity: 0; transform: translateY(-4px) scale(0.97); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes nfPopOut {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to   { opacity: 0; transform: translateY(-3px) scale(0.97); }
+}
+@keyframes nfDrawerIn {
+  from { opacity: 0; transform: translate3d(28px, 0, 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+html[data-cinema-theme="netflix"] .cinema-nf-tab::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 2px;
+  background: #e50914;
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 200ms var(--nf-ease);
+}
+html[data-cinema-theme="netflix"] .cinema-nf-tab:hover::after {
+  transform: scaleX(0.6);
+}
+html[data-cinema-theme="netflix"] .cinema-nf-tab.is-active::after {
+  transform: scaleX(1);
+}
+
+html[data-cinema-theme="netflix"] button:not(:disabled):not(.poster-card):not(.cw-card):not(.apple-wide-card):not(.hero-dot):not(.m3-switch):not(.cinema-nf-tab) {
+  transition: transform 160ms var(--nf-ease), background-color 150ms ease, border-color 150ms ease, color 140ms ease, box-shadow 160ms ease;
+}
+html[data-cinema-theme="netflix"] .cinema-btn-play:hover,
+html[data-cinema-theme="netflix"] .cinema-btn-glass:hover,
+html[data-cinema-theme="netflix"] .btn-primary-pill:hover,
+html[data-cinema-theme="netflix"] .btn-tonal-pill:hover,
+html[data-cinema-theme="netflix"] .circle-icon-btn:hover,
+html[data-cinema-theme="netflix"] .glass-icon-btn:hover,
+html[data-cinema-theme="netflix"] .chip-btn:hover,
+html[data-cinema-theme="netflix"] .set-subtab:hover,
+html[data-cinema-theme="netflix"] .nf-hover-portal-btn:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+}
+html[data-cinema-theme="netflix"] button:not(:disabled):not(.poster-card):not(.cw-card):not(.apple-wide-card):not(.hero-dot):not(.m3-switch):active {
+  transform: scale(0.97) !important;
+  transition-duration: 75ms !important;
+}
+
+html[data-cinema-theme="netflix"] .seg-slider-bg {
+  border-radius: 5px;
+  background: rgba(229, 9, 20, 0.22);
+  border: 1px solid rgba(229, 9, 20, 0.45);
+  box-shadow: 0 2px 10px rgba(229, 9, 20, 0.22);
+  transition: transform 200ms var(--nf-ease), width 200ms var(--nf-ease), opacity 140ms ease;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .seg-slider-bg {
+  background: #ffffff;
+  border-color: rgba(229, 9, 20, 0.32);
+  box-shadow: 0 2px 8px rgba(17, 24, 39, 0.10);
+}
+html[data-cinema-theme="netflix"] .seg-btn.is-active {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  color: var(--text-primary);
+}
+html[data-cinema-theme="netflix"] .m3-switch {
+  transition: background-color 180ms ease;
+}
+html[data-cinema-theme="netflix"] .m3-switch.is-on {
+  background: #e50914;
+  border-color: #e50914;
+}
+html[data-cinema-theme="netflix"] .m3-switch::after {
+  transition: transform 180ms var(--nf-ease), width 120ms ease;
+}
+html[data-cinema-theme="netflix"] .web-browser-bar,
+html[data-cinema-theme="netflix"] .web-canvas-slot,
+html[data-cinema-theme="netflix"] .web-handoff-btn {
+  border-radius: 6px;
+}
+
+/* ==========================================================================
+   6. 全站方形硬圆角（6px）统一 + 深浅双色高对比反色兜底（彻底去掉椭圆按钮）
+   ========================================================================== */
+html[data-cinema-theme="netflix"] .btn-primary-pill,
+html[data-cinema-theme="netflix"] .btn-tonal-pill,
+html[data-cinema-theme="netflix"] .circle-icon-btn,
+html[data-cinema-theme="netflix"] .glass-icon-btn,
+html[data-cinema-theme="netflix"] .chip-btn,
+html[data-cinema-theme="netflix"] .ep-range-pill,
+html[data-cinema-theme="netflix"] .episode-chip,
+html[data-cinema-theme="netflix"] .seg-control,
+html[data-cinema-theme="netflix"] .seg-btn,
+html[data-cinema-theme="netflix"] .seg-slider-bg,
+html[data-cinema-theme="netflix"] .set-subtab,
+html[data-cinema-theme="netflix"] .cinema-source-pill,
+html[data-cinema-theme="netflix"] .cinema-space-pill,
+html[data-cinema-theme="netflix"] .cinema-brand-btn,
+html[data-cinema-theme="netflix"] .cinema-btn-play,
+html[data-cinema-theme="netflix"] .cinema-btn-glass,
+html[data-cinema-theme="netflix"] .cinema-drawer-search,
+html[data-cinema-theme="netflix"] .cinema-drawer-count,
+html[data-cinema-theme="netflix"] .ep-jump-box,
+html[data-cinema-theme="netflix"] .search-pill-box,
+html[data-cinema-theme="netflix"] .search-input-wrap,
+html[data-cinema-theme="netflix"] .pl-pill-btn,
+html[data-cinema-theme="netflix"] .pl-icon-btn,
+html[data-cinema-theme="netflix"] .pl-lock-btn,
+html[data-cinema-theme="netflix"] .pl-edge-handle,
+html[data-cinema-theme="netflix"] .pl-drawer-close-btn,
+html[data-cinema-theme="netflix"] .pl-drawer-tab,
+html[data-cinema-theme="netflix"] .pl-popover-item,
+html[data-cinema-theme="netflix"] .pl-ep-item,
+html[data-cinema-theme="netflix"] .pl-line-item,
+html[data-cinema-theme="netflix"] .nf-hover-portal-btn,
+html[data-cinema-theme="netflix"] .pill-tag,
+html[data-cinema-theme="netflix"] .inline-log-badge,
+html[data-cinema-theme="netflix"] .web-url-pill,
+html[data-cinema-theme="netflix"] .web-shield-badge,
+html[data-cinema-theme="netflix"] .web-handoff-btn,
+html[data-cinema-theme="netflix"] .detail-scroll-btn {
+  border-radius: 6px !important;
+}
+html[data-cinema-theme="netflix"] .m3-switch {
+  border-radius: 6px !important;
+}
+html[data-cinema-theme="netflix"] .m3-switch::after {
+  border-radius: 4px !important;
+}
+
+/* 全局次级按钮与图标按钮高对比反色（消除暗字/浅字隐身） */
+html[data-cinema-theme="netflix"] .btn-primary-pill {
+  background: #e50914;
+  color: #ffffff;
+  border: 1px solid #e50914;
+}
+html[data-cinema-theme="netflix"] .btn-tonal-pill,
+html[data-cinema-theme="netflix"] .circle-icon-btn,
+html[data-cinema-theme="netflix"] .glass-icon-btn,
+html[data-cinema-theme="netflix"] .detail-scroll-btn,
+html[data-cinema-theme="netflix"] .chip-btn,
+html[data-cinema-theme="netflix"] .set-subtab {
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f4f4f6;
+}
+html[data-cinema-theme="netflix"] .btn-tonal-pill:hover,
+html[data-cinema-theme="netflix"] .circle-icon-btn:hover,
+html[data-cinema-theme="netflix"] .glass-icon-btn:hover,
+html[data-cinema-theme="netflix"] .detail-scroll-btn:hover,
+html[data-cinema-theme="netflix"] .chip-btn:hover,
+html[data-cinema-theme="netflix"] .set-subtab:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .btn-tonal-pill,
+html[data-cinema-theme="netflix"][data-theme="light"] .circle-icon-btn,
+html[data-cinema-theme="netflix"][data-theme="light"] .glass-icon-btn,
+html[data-cinema-theme="netflix"][data-theme="light"] .detail-scroll-btn,
+html[data-cinema-theme="netflix"][data-theme="light"] .chip-btn,
+html[data-cinema-theme="netflix"][data-theme="light"] .set-subtab {
+  background: #ffffff;
+  border: 1px solid rgba(17, 24, 39, 0.16);
+  color: #111318;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .btn-tonal-pill:hover,
+html[data-cinema-theme="netflix"][data-theme="light"] .circle-icon-btn:hover,
+html[data-cinema-theme="netflix"][data-theme="light"] .glass-icon-btn:hover,
+html[data-cinema-theme="netflix"][data-theme="light"] .detail-scroll-btn:hover,
+html[data-cinema-theme="netflix"][data-theme="light"] .chip-btn:hover,
+html[data-cinema-theme="netflix"][data-theme="light"] .set-subtab:hover {
+  background: #f4f4f6;
+  border-color: rgba(229, 9, 20, 0.42);
+}
+html[data-cinema-theme="netflix"] .chip-btn.is-active,
+html[data-cinema-theme="netflix"] .set-subtab.is-active {
+  background: #e50914 !important;
+  border-color: #e50914 !important;
+  color: #ffffff !important;
+}
+html[data-cinema-theme="netflix"] .cinema-hero-actions .glass-icon-btn {
+  width: 42px;
+  height: 42px;
+}
+html[data-cinema-theme="netflix"][data-theme="light"] .hero-immersive-stage .cinema-btn-glass,
+html[data-cinema-theme="netflix"][data-theme="light"] .hero-immersive-stage .glass-icon-btn {
+  background: rgba(20, 20, 24, 0.68);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+}

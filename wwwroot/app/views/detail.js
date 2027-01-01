@@ -2,8 +2,12 @@ import { state, notify, toggleFavorite, updateFavoritePreferredSource, isFavorit
 import { loadTmdbDetail, loadTmdbSeason, searchTmdb, loadArtworkCache, getCachedArtwork, setCustomArtwork } from '../core/tmdb.js';
 import { loadZhuixinDetail } from '../core/zhuixin.js';
 import { findSourceById, loadJsSourceDetail, resolveJsSourcePlay, searchJsSource, parseVodResponse, resolveSourceBaseUrlAsync } from '../core/source-runtime.js';
+import { loadWebSourceDetail, resolveWebEpisodeStream } from '../core/web-source.js';
 import { cleanMediaTitle, scoreMatchCandidate, isLikelyTrailer } from '../core/matcher.js';
 import { renderPosterCard, escapeHtml, escapeAttr } from '../components/poster-card.js';
+import { refreshLiquidGlass } from '../components/liquid-glass.js';
+import { triggerHeartBurst } from '../components/micro-motion.js';
+import { svgIcon } from '../components/icons.js';
 import { openArtworkViewer } from './artwork-modal.js';
 import { callHost, showToast } from '../core/bridge.js';
 import { logDiag, formatSourceError } from '../core/diagnostics.js';
@@ -11,8 +15,29 @@ import { logDiag, formatSourceError } from '../core/diagnostics.js';
 const findSourceCache = new Map(); // normTitle -> { ts, matches }
 const detailSessionCache = new Map(); // `${sourceId}:${id}` -> session snapshot
 
-const SVG_HEART_EMPTY = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>`;
-const SVG_HEART_FILLED = `<svg width="15" height="15" viewBox="0 0 24 24" fill="#f43f5e" stroke="#f43f5e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>`;
+export function syncDetailMountedSource(sessionKey, patch = {}) {
+  if (!sessionKey || !detailSessionCache.has(sessionKey)) return;
+  const cached = detailSessionCache.get(sessionKey);
+  if (!cached || !cached.detail) return;
+  if (Array.isArray(patch.lines) && patch.lines.length > 0) cached.detail.lines = patch.lines;
+  if (patch.sourceId) {
+    cached.detail.playSourceId = patch.sourceId;
+    cached.detail.preferredPlaySourceId = patch.sourceId;
+  }
+  if (patch.sourceName) {
+    cached.detail.playSourceName = patch.sourceName;
+    cached.detail.preferredPlaySourceName = patch.sourceName;
+  }
+  if (patch.remark) {
+    cached.detail.metaLine = patch.remark;
+    cached.detail.preferredPlayRemark = patch.remark;
+  }
+  if (typeof patch.activeLine === 'number') cached.activeLine = patch.activeLine;
+  cached.manualSourceLocked = true;
+}
+
+const SVG_HEART_EMPTY = svgIcon('heart', 15);
+const SVG_HEART_FILLED = svgIcon('heartFill', 15);
 
 function stripLeadingSourcePrefix(text, srcName) {
   const s = String(text || '').trim();
@@ -95,14 +120,16 @@ export async function renderDetail(root, params) {
     overview: (baseItem.overview && baseItem.overview !== baseItem.subtitle)
       ? baseItem.overview
       : (cachedArt?.overview || cachedArt?.fallback?.overview || '正在加载详情...'),
-    cast: [],
-    seasons: [],
+    cast: Array.isArray(baseItem.cast) ? baseItem.cast : [],
+    seasons: Array.isArray(baseItem.seasons) ? baseItem.seasons : [],
     genres: baseItem.genres?.length ? baseItem.genres : (cachedArt?.genres || cachedArt?.fallback?.genres || []),
-    countries: [],
-    trailers: [],
-    artwork: { posters: [], backdrops: [], logos: [] },
-    recommendations: [],
-    collection: null,
+    countries: Array.isArray(baseItem.countries) ? baseItem.countries : [],
+    trailers: Array.isArray(baseItem.trailers) ? baseItem.trailers : [],
+    artwork: (baseItem.artwork && (baseItem.artwork.posters?.length || baseItem.artwork.backdrops?.length || baseItem.artwork.logos?.length))
+      ? baseItem.artwork
+      : { posters: [], backdrops: [], logos: [] },
+    recommendations: Array.isArray(baseItem.recommendations) ? baseItem.recommendations : [],
+    collection: baseItem.collection || null,
     article: baseItem.article || [],
     comments: baseItem.comments || [],
     tags: baseItem.tags || [],
@@ -115,6 +142,9 @@ export async function renderDetail(root, params) {
   let seasonEpisodes = [];
   let expandOverview = false;
   let reverseOrder = false;
+  let epRangeIndex = -1;
+  let epSearchQuery = '';
+  let epExpandedAll = false;
   let loadingDetail = true;
   let manualSourceLocked = hasSavedPreferred;
   let autoFinding = false;
@@ -227,16 +257,23 @@ export async function renderDetail(root, params) {
         </div>
       ` : ''}
 
-      <section class="detail-hero-banner">
+      ${(() => {
+        const cinemaTheme = state.settings.cinemaTheme || 'appletv';
+        const isCinemaMode = cinemaTheme !== 'classic';
+        const hasTrueBackdrop = Boolean(heroBannerUrl && (detail._hasTrueBackdrop || (detail.backdrop && detail.backdrop !== detail.poster)));
+        const useFullbleed = isCinemaMode && hasTrueBackdrop && !isPostLike;
+        return `
+      <section class="detail-hero-banner ${useFullbleed ? 'is-fullbleed-cinema' : ''}">
         ${heroBannerUrl ? `
           <div class="detail-backdrop-banner ${(!detail._hasTrueBackdrop && (!detail.backdrop || detail.backdrop === detail.poster)) ? 'is-poster-fallback' : ''}">
-            <img src="${escapeAttr(heroBannerUrl)}" data-orig-src="${escapeAttr(heroBannerUrl)}" referrerpolicy="no-referrer" alt="" onload="if(this.naturalWidth&&this.naturalHeight&&this.naturalWidth<this.naturalHeight*1.15){this.parentElement?.classList.add('is-poster-fallback');}" onerror="window.__mhtImgError && window.__mhtImgError(this)" />
+            <img src="${escapeAttr(heroBannerUrl)}" data-orig-src="${escapeAttr(heroBannerUrl)}" referrerpolicy="no-referrer" alt="" onload="if(this.naturalWidth&&this.naturalHeight&&this.naturalWidth<this.naturalHeight*1.15){this.parentElement?.classList.add('is-poster-fallback');this.closest('.detail-hero-banner')?.classList.remove('is-fullbleed-cinema');}" onerror="window.__mhtImgError && window.__mhtImgError(this)" />
           </div>
+          ${useFullbleed ? `<div class="progressive-blur-edge"></div><div class="hero-feather-scrim"></div>` : ''}
         ` : ''}
         <div class="detail-hero-inner">
           ${detail.poster
             ? `<img id="detail-poster-zoom" class="detail-hero-poster ${isSquare ? 'is-square' : ''}" src="${escapeAttr(detail.poster)}" data-orig-src="${escapeAttr(detail.poster)}" referrerpolicy="no-referrer" alt="" onerror="window.__mhtImgError && window.__mhtImgError(this)" />`
-            : `<div class="detail-hero-poster ${isSquare ? 'is-square' : ''}"></div>`}
+            : ''}
           <div class="detail-hero-body">
             <h1 class="detail-hero-title">${escapeHtml(detail.title)}</h1>
             ${detail.tagline ? `<div class="detail-tagline">${escapeHtml(detail.tagline)}</div>` : ''}
@@ -248,18 +285,19 @@ export async function renderDetail(root, params) {
               ${detail.metaLine ? `<span class="pill-tag">${escapeHtml(detail.metaLine)}</span>` : ''}
               ${detail.genres?.length ? `<span class="pill-tag">${escapeHtml(detail.genres.slice(0, 3).join(' / '))}</span>` : ''}
             </div>
+            ${useFullbleed && detail.overview ? `<p class="detail-hero-inline-desc">${escapeHtml(detail.overview)}</p>` : ''}
             <div class="detail-hero-actions">
               <button class="btn-primary-pill" id="detail-play-btn">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
                 <span>${escapeHtml(mainPlayText)}</span>
               </button>
-              <button class="btn-tonal-pill" id="detail-fav-btn">
+              <button class="btn-tonal-pill" id="detail-fav-btn" data-lg="detail-fav" data-lg-radius="999" data-lg-bezel="14" data-lg-scale="38" data-lg-blur="0.4">
                 <span style="display:inline-flex;align-items:center;">${fav ? SVG_HEART_FILLED : SVG_HEART_EMPTY}</span>
                 <span>${fav ? '已收藏' : '收藏'}</span>
               </button>
-              ${hasLines && isPostLike && detail.externalUrl ? `<button class="btn-tonal-pill" id="detail-post-btn">查看原帖</button>` : ''}
-              ${hasLines ? `<button class="btn-tonal-pill" id="detail-find-btn">换片源</button>` : ''}
-              ${hasLines && !detail.isLive ? `<button class="btn-tonal-pill" id="detail-dl-btn">↓ 下载</button>` : ''}
+              ${hasLines && isPostLike && detail.externalUrl ? `<button class="btn-tonal-pill" id="detail-post-btn" data-lg="detail-post" data-lg-radius="999" data-lg-bezel="14" data-lg-scale="38" data-lg-blur="0.4">查看原帖</button>` : ''}
+              ${hasLines ? `<button class="btn-tonal-pill" id="detail-find-btn" data-lg="detail-find" data-lg-radius="999" data-lg-bezel="14" data-lg-scale="38" data-lg-blur="0.4">换片源</button>` : ''}
+              ${hasLines && !detail.isLive ? `<button class="btn-tonal-pill" id="detail-dl-btn" data-lg="detail-dl" data-lg-radius="999" data-lg-bezel="14" data-lg-scale="38" data-lg-blur="0.4">${svgIcon('download', 14)}<span>下载</span></button>` : ''}
               ${detail.trailers?.length > 0 ? `<button class="btn-tonal-pill" id="detail-trailer-btn">预告片</button>` : ''}
             </div>
             ${sharedHist ? `
@@ -270,7 +308,7 @@ export async function renderDetail(root, params) {
             ` : ''}
           </div>
         </div>
-      </section>
+      </section>`; })()}
 
       <div class="detail-body">
         ${loadingDetail && !hasLines ? `<div class="detail-card"><div style="color:var(--text-secondary);font-size:13px;">正在读取详情与选集...</div></div>` : ''}
@@ -279,28 +317,89 @@ export async function renderDetail(root, params) {
           const showVerifyBtn = Boolean(errSrc && /(403|401|验证|校验|登录|拒绝|安全|AUTH_REQUIRED|CHALLENGE)/i.test(loadError));
           return `<div class="detail-card" style="background:rgba(242,109,109,0.12);border-color:rgba(242,109,109,0.25);"><div style="color:var(--accent-danger);font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:10px;"><span>详情加载失败：${escapeHtml(loadError)}</span><div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">${showVerifyBtn ? `<button class="chip-btn" id="detail-verify-web" style="height:28px;font-size:12px;">去网页验证</button>` : ''}<button class="chip-btn" id="detail-retry-load" style="height:28px;font-size:12px;">重试</button></div></div></div>`;
         })() : ''}
-        ${hasLines ? `
+        ${hasLines ? (() => {
+          const epTotal = rawEpisodes.length;
+          const isSuperLong = epTotal > 30;
+          const chunkSize = epTotal > 300 ? 100 : 50;
+          const rangeCount = isSuperLong ? Math.ceil(epTotal / chunkSize) : 1;
+          const histDispIdx = hist?.episodeTitle ? currentEpisodes.findIndex(e => e.title === hist.episodeTitle) : -1;
+          const histRangeIdx = histDispIdx >= 0 ? Math.floor(histDispIdx / chunkSize) : 0;
+          const q = epSearchQuery.trim().toLowerCase();
+          const curRange = (epRangeIndex >= 0 && epRangeIndex < rangeCount) ? epRangeIndex : histRangeIdx;
+
+          let visibleEntries = currentEpisodes.map((ep, idx) => ({
+            ep,
+            origIdx: reverseOrder ? (epTotal - 1 - idx) : idx,
+            dispIdx: idx
+          }));
+
+          if (q) {
+            visibleEntries = visibleEntries.filter(x =>
+              String(x.ep.title || '').toLowerCase().includes(q) ||
+              String(x.origIdx + 1) === q
+            );
+          } else if (isSuperLong && !epExpandedAll) {
+            const start = curRange * chunkSize;
+            visibleEntries = visibleEntries.slice(start, start + chunkSize);
+          }
+
+          const isWideEp = visibleEntries.some(x => String(x.ep.title || '').length > 12);
+          const extractEpNum = (epObj) => {
+            const m = String(epObj?.title || '').match(/(?:第\s*0*(\d+)|(?:EP?|E)\s*0*(\d+)|^0*(\d+)(?:\D|$))/i);
+            return m ? Number(m[1] || m[2] || m[3] || 0) : 0;
+          };
+          const rangesHtml = (isSuperLong && !q && !epExpandedAll) ? `
+            <div class="ep-range-bar" role="tablist" aria-label="集数分段">
+              ${Array.from({ length: rangeCount }, (_, rIdx) => {
+                const startIdx = rIdx * chunkSize;
+                const endIdx = Math.min(epTotal, (rIdx + 1) * chunkSize) - 1;
+                const sNum = startIdx + 1;
+                const eNum = endIdx + 1;
+                const firstN = extractEpNum(currentEpisodes[startIdx]);
+                const lastN = extractEpNum(currentEpisodes[endIdx]);
+                const label = (firstN > 0 && lastN > 0)
+                  ? `${firstN}-${lastN}`
+                  : (reverseOrder ? `${epTotal - sNum + 1}-${epTotal - eNum + 1}` : `${sNum}-${eNum}`);
+                const hasHist = histDispIdx >= 0 && Math.floor(histDispIdx / chunkSize) === rIdx;
+                return `<button type="button" class="ep-range-pill ${rIdx === curRange ? 'is-active' : ''}" data-ep-range="${rIdx}"><span>${label}</span>${hasHist ? `<span class="ep-range-dot" title="当前观看分段"></span>` : ''}</button>`;
+              }).join('')}
+            </div>
+          ` : '';
+
+          return `
           <section class="detail-card">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div class="ep-section-head">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <span style="color:var(--text-secondary);font-size:13px;font-weight:600;">${escapeHtml(srcName)} · 线路</span>
                 ${detail.lines.map((l, idx) => `
                   <button class="chip-btn ${idx === activeLine ? 'is-active' : ''}" data-line-idx="${idx}" style="height:30px;padding:0 12px;font-size:12px;">${escapeHtml(l.name)}</button>
                 `).join('')}
               </div>
-              ${rawEpisodes.length > 1
-                ? `<button class="chip-btn" id="detail-sort-ep" style="height:28px;font-size:12px;">${reverseOrder ? '倒序 ▾' : '正序 ▴'}</button>`
-                : `<span style="font-size:12px;color:var(--text-muted);">共 ${rawEpisodes.length} 个可播放版本</span>`}
+              <div class="ep-head-tools">
+                ${epTotal > 12 ? `
+                  <div class="ep-jump-box">
+                    ${svgIcon('search', 13)}
+                    <input id="detail-ep-search" type="text" value="${escapeAttr(epSearchQuery)}" placeholder="跳集/搜集号..." aria-label="搜索或跳转集数" />
+                    ${q ? `<button type="button" id="detail-ep-search-clear" class="ep-jump-clear" aria-label="清空">${svgIcon('close', 12)}</button>` : ''}
+                  </div>
+                ` : ''}
+                ${isSuperLong && !q ? `<button type="button" class="chip-btn" id="detail-ep-expand" style="height:28px;font-size:12px;">${epExpandedAll ? '分页显示' : `展开全部 (${epTotal})`}</button>` : ''}
+                ${epTotal > 1
+                  ? `<button type="button" class="chip-btn" id="detail-sort-ep" style="height:28px;font-size:12px;display:inline-flex;align-items:center;gap:4px;">${reverseOrder ? `${svgIcon('sortDesc', 13)}<span>倒序</span>` : `${svgIcon('sortAsc', 13)}<span>正序</span>`}</button>`
+                  : `<span style="font-size:12px;color:var(--text-muted);font-variant-numeric:tabular-nums;">共 ${epTotal} 个可播放版本</span>`}
+              </div>
             </div>
-            <div class="episode-grid" style="margin-top:14px;">
-              ${currentEpisodes.map((ep, idx) => {
-                const origIdx = reverseOrder ? (rawEpisodes.length - 1 - idx) : idx;
-                const isCurrent = hist && hist.episodeTitle && hist.episodeTitle === ep.title;
-                return `<button class="episode-chip ${isCurrent ? 'is-active' : ''}" data-ep-idx="${origIdx}">${escapeHtml(ep.title)}</button>`;
-              }).join('')}
+            ${rangesHtml}
+            <div class="episode-grid ${isWideEp ? 'is-wide-ep-grid' : ''}" style="margin-top:12px;">
+              ${visibleEntries.length === 0
+                ? `<div style="grid-column:1/-1;padding:18px 0;text-align:center;font-size:12.5px;color:var(--text-muted);">未找到匹配「${escapeHtml(epSearchQuery)}」的剧集</div>`
+                : visibleEntries.map(({ ep, origIdx }) => {
+                  const isCurrent = hist && hist.episodeTitle && hist.episodeTitle === ep.title;
+                  return `<button class="episode-chip ${isCurrent ? 'is-active' : ''}" data-ep-idx="${origIdx}" title="${escapeAttr(ep.title)}">${escapeHtml(ep.title)}</button>`;
+                }).join('')}
             </div>
-          </section>
-        ` : ''}
+          </section>`;
+        })() : ''}
 
         ${!hasRichArticle ? `
         <div class="${infoCells.length > 0 ? 'detail-overview-grid' : ''}">
@@ -653,13 +752,47 @@ export async function renderDetail(root, params) {
         }
       });
     }
-    root.querySelector('#detail-sort-ep')?.addEventListener('click', () => { reverseOrder = !reverseOrder; saveSessionSnapshot(); draw(); });
+    root.querySelector('#detail-sort-ep')?.addEventListener('click', () => { reverseOrder = !reverseOrder; epRangeIndex = 0; saveSessionSnapshot(); draw(); });
+    root.querySelector('#detail-ep-expand')?.addEventListener('click', () => { epExpandedAll = !epExpandedAll; draw(); });
+    root.querySelectorAll('[data-ep-range]').forEach(btn => {
+      btn.addEventListener('click', () => { epRangeIndex = Number(btn.dataset.epRange); draw(); });
+    });
+    const epSearchInput = root.querySelector('#detail-ep-search');
+    if (epSearchInput) {
+      epSearchInput.addEventListener('input', (e) => {
+        epSearchQuery = e.target.value;
+        const pos = epSearchInput.selectionStart || epSearchQuery.length;
+        draw();
+        const nextInp = root.querySelector('#detail-ep-search');
+        if (nextInp) { nextInp.focus(); nextInp.setSelectionRange(pos, pos); }
+      });
+      epSearchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          const num = parseInt(epSearchQuery.trim(), 10);
+          if (num > 0 && num <= rawEpisodes.length) {
+            const chunkSize = rawEpisodes.length > 300 ? 100 : 50;
+            const targetDispIdx = reverseOrder ? (rawEpisodes.length - num) : (num - 1);
+            epSearchQuery = '';
+            epExpandedAll = false;
+            epRangeIndex = Math.max(0, Math.floor(targetDispIdx / chunkSize));
+            draw();
+            root.querySelector(`[data-ep-idx="${num - 1}"]`)?.focus();
+          }
+        }
+      });
+    }
+    root.querySelector('#detail-ep-search-clear')?.addEventListener('click', () => { epSearchQuery = ''; draw(); });
 
-    root.querySelector('#detail-fav-btn')?.addEventListener('click', async () => {
+    root.querySelector('#detail-fav-btn')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
       const added = await toggleFavorite(detail, true);
       showToast(added ? '已加入收藏' : '已取消收藏');
       saveSessionSnapshot();
-      draw();
+      const iconHost = btn?.querySelector('span');
+      const labelHost = btn?.querySelectorAll('span')?.[1];
+      if (iconHost) iconHost.innerHTML = added ? SVG_HEART_FILLED : SVG_HEART_EMPTY;
+      if (labelHost) labelHost.textContent = added ? '已收藏' : '收藏';
+      if (added && btn) triggerHeartBurst(btn);
     });
 
     root.querySelector('#detail-play-btn')?.addEventListener('click', () => {
@@ -772,7 +905,7 @@ export async function renderDetail(root, params) {
     });
 
     root.querySelectorAll('[data-line-idx]').forEach(btn => {
-      btn.addEventListener('click', () => { activeLine = Number(btn.dataset.lineIdx); saveSessionSnapshot(); draw(); });
+      btn.addEventListener('click', () => { activeLine = Number(btn.dataset.lineIdx); epRangeIndex = -1; epSearchQuery = ''; saveSessionSnapshot(); draw(); });
     });
     root.querySelectorAll('[data-ep-idx]').forEach(btn => {
       btn.addEventListener('click', () => playEpisode(Number(btn.dataset.epIdx)));
@@ -929,6 +1062,7 @@ export async function renderDetail(root, params) {
         }
       }, { passive: false });
     });
+    refreshLiquidGlass();
   };
 
   function applyMountedSource(mounted, silent = false, isManual = true) {
@@ -1132,10 +1266,30 @@ export async function renderDetail(root, params) {
     if (isAlive()) draw();
   }
 
-  function playEpisode(epIdx, resumePositionSec = 0) {
+  async function playEpisode(epIdx, resumePositionSec = 0) {
     const episodes = detail.lines[activeLine]?.episodes || [];
     const targetEp = episodes[epIdx];
-    const playItem = { ...detail, sourceId: detail.playSourceId || detail.sourceId, isLive: detail.isLive || !!targetEp?.isLive };
+    if (targetEp?.isWebPlayPage && !/\.(m3u8|mp4|flv)(\?|$)/i.test(targetEp.url)) {
+      showToast('正在解析网页视频流...');
+      try {
+        const srcObj = findSourceById(detail.playSourceId || detail.sourceId);
+        const resolved = await resolveWebEpisodeStream(srcObj, targetEp);
+        targetEp.url = resolved.url;
+        targetEp.headers = resolved.headers || {};
+        targetEp.isWebPlayPage = false;
+      } catch (err) {
+        showToast(err?.message || '解析视频流失败');
+        return;
+      }
+    }
+    const playItem = {
+      ...detail,
+      originSourceId: detail.originSourceId || detail.sourceId,
+      originId: detail.originId || detail.id,
+      playSourceId: detail.playSourceId || detail.sourceId,
+      sourceId: detail.playSourceId || detail.sourceId,
+      isLive: detail.isLive || !!targetEp?.isLive
+    };
     if (targetEp?.isAudio || detail.isAudio) {
       pushRoute({ name: 'audio', params: { item: playItem, episodes, episodeIndex: epIdx, forceStart: true } });
     } else {
@@ -1212,7 +1366,42 @@ export async function renderDetail(root, params) {
   }
 
   draw();
-  if (cachedSession?.loaded) return;
+  if (cachedSession?.loaded) {
+    const needsTmdbBackfill = !detail.isLive && !detail.isAudio && !detail.isSquare && !isCommunityPost(detail)
+      && (!(detail.cast?.length) || !(detail.artwork?.posters?.length || detail.artwork?.backdrops?.length) || !detail.backdrop);
+    if (needsTmdbBackfill) {
+      if (baseItem.sourceId === 'tmdb') {
+        loadTmdbDetail(baseItem.mediaType || 'movie', baseItem.id).then(async (full) => {
+          if (!full || !isAlive()) return;
+          detail = {
+            ...full,
+            ...detail,
+            backdrop: detail.backdrop || full.backdrop || '',
+            _hasTrueBackdrop: Boolean(detail.backdrop || full.backdrop || detail._hasTrueBackdrop),
+            poster: detail.poster || full.poster || '',
+            logoUrl: detail.logoUrl || full.logoUrl || '',
+            cast: detail.cast?.length ? detail.cast : (full.cast || []),
+            seasons: detail.seasons?.length ? detail.seasons : (full.seasons || []),
+            artwork: (detail.artwork?.posters?.length || detail.artwork?.backdrops?.length) ? detail.artwork : (full.artwork || { posters: [], backdrops: [], logos: [] }),
+            recommendations: detail.recommendations?.length ? detail.recommendations : (full.recommendations || []),
+            trailers: detail.trailers?.length ? detail.trailers : (full.trailers || []),
+            collection: detail.collection || full.collection || null
+          };
+          if (detail.seasons.length > 0 && activeSeason === null) {
+            activeSeason = detail.seasons[0].seasonNumber;
+            seasonEpisodes = await loadTmdbSeason(detail.id, activeSeason).catch(() => []);
+          }
+          if (isAlive()) {
+            saveSessionSnapshot(true);
+            draw();
+          }
+        }).catch(() => {});
+      } else {
+        enrichWithTmdb();
+      }
+    }
+    return;
+  }
 
   try {
     if (baseItem.sourceId === 'tmdb') {
@@ -1245,7 +1434,17 @@ export async function renderDetail(root, params) {
       enrichWithTmdb();
     } else {
       const jsSrc = findSourceById(baseItem.sourceId);
-      if (jsSrc) {
+      if (jsSrc && jsSrc.url && !jsSrc.code && state.sources.web?.some(w => w.id === jsSrc.id)) {
+        const res = await loadWebSourceDetail(jsSrc, baseItem);
+        if (res) {
+          detail = {
+            ...detail,
+            ...res,
+            lines: manualSourceLocked ? detail.lines : (res.lines || detail.lines),
+            playSourceId: manualSourceLocked ? detail.playSourceId : baseItem.sourceId
+          };
+        }
+      } else if (jsSrc) {
         const res = await loadJsSourceDetail(jsSrc, baseItem);
         if (res) {
           detail = {

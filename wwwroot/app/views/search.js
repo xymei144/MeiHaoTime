@@ -1,6 +1,7 @@
 import { state, pushRoute, popRoute, pushSearchHistory, clearSearchHistory, removeSearchHistory } from '../core/state.js';
 import { searchTmdb } from '../core/tmdb.js';
 import { getAllHomeSources, searchJsSource, parseVodResponse } from '../core/source-runtime.js';
+import { searchWebSource } from '../core/web-source.js';
 import { cleanMediaTitle, scoreMatchCandidate } from '../core/matcher.js';
 import { renderPosterCard, escapeHtml, escapeAttr } from '../components/poster-card.js';
 import { callHost } from '../core/bridge.js';
@@ -31,7 +32,7 @@ export function renderSearch(root, params = {}) {
   let pickerFilter = '';
 
   const getSearchableSources = () => getAllHomeSources().filter(s =>
-    s.id === 'tmdb' || s.group === 'JS' || s.group === 'VOD' || s.group === '直播'
+    s.id === 'tmdb' || s.group === 'JS' || s.group === 'VOD' || s.group === '直播' || s.group === '网页'
   );
   const getSourceLabel = (sid) => {
     if (!sid) return '';
@@ -77,13 +78,10 @@ export function renderSearch(root, params = {}) {
     const actionWrap = root.querySelector('#search-action-wrap');
     if (statusEl) statusEl.textContent = statusText;
     if (actionWrap) {
-      const canReset = Boolean(searching || lastQuery || lastResults.length > 0 || selectedSourceId);
       const mainBtn = searching
         ? `<button type="button" id="search-stop-btn" class="btn-tonal-pill" style="height:46px;padding:0 20px;">暂停搜索</button>`
         : `<button type="submit" class="btn-primary-pill" style="flex:0 0 auto;padding:0 24px;height:46px;">搜索</button>`;
-      const resetBtn = canReset
-        ? `<button type="button" id="search-reset-btn" class="btn-tonal-pill" style="height:46px;padding:0 16px;" title="清空输入与结果并重置筛选">重置</button>`
-        : '';
+      const resetBtn = `<button type="button" id="search-reset-btn" class="btn-tonal-pill" style="height:46px;padding:0 18px;flex:0 0 auto;" title="清空输入与结果并重置筛选">重置</button>`;
       actionWrap.style.cssText = 'display:flex;gap:8px;align-items:center;';
       actionWrap.innerHTML = `${mainBtn}${resetBtn}`;
       actionWrap.querySelector('#search-stop-btn')?.addEventListener('click', () => {
@@ -202,7 +200,7 @@ export function renderSearch(root, params = {}) {
           <div class="search-pill-box" style="flex:1;height:46px;gap:8px;">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             <input id="search-input" type="text" autocomplete="off" placeholder="电影、剧集、频道名称" value="${escapeHtml(lastQuery)}" />
-            <button type="button" id="search-clear-btn" title="清空搜索" aria-label="清空搜索" style="display:${lastQuery ? 'inline-grid' : 'none'};place-items:center;width:22px;height:22px;border-radius:50%;border:none;background:rgba(255,255,255,0.12);color:var(--text-secondary);font-size:12px;cursor:pointer;flex:0 0 auto;">✕</button>
+            <button type="button" id="search-clear-btn" title="清空搜索" aria-label="清空搜索" style="display:${lastQuery ? 'inline-grid' : 'none'};place-items:center;width:22px;height:22px;border-radius:50%;border:none;background:rgba(128,128,128,0.18);color:var(--text-secondary);font-size:12px;cursor:pointer;flex:0 0 auto;">✕</button>
           </div>
           <div id="search-action-wrap"></div>
         </form>
@@ -427,6 +425,9 @@ export function renderSearch(root, params = {}) {
               raw: v
             }));
           });
+        } else if (target.group === '网页') {
+          const webSrc = target.data;
+          enqueue(target.name, () => searchWebSource(webSrc, q));
         }
       }
     } else {
@@ -473,6 +474,9 @@ export function renderSearch(root, params = {}) {
             raw: v
           }));
         });
+      }
+      for (const webSrc of (state.sources.web || []).filter(s => s.enabled !== false)) {
+        enqueue(webSrc.customName || webSrc.name, () => searchWebSource(webSrc, q));
       }
     }
 

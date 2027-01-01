@@ -1,0 +1,2013 @@
+/* ==========================================================================
+   Theme 1: Apple TV+（严格隔离于 html[data-cinema-theme="appletv"]）
+   iOS 26 液态玻璃折射 · 4 层无痕渐进羽化 · 玻璃叠玻璃滑块 · linear() 物理弹簧
+   ========================================================================== */
+
+html[data-cinema-theme="appletv"][data-theme="dark"] {
+  --bg-canvas: #050608;
+  --bg-surface: #12141a;
+  --bg-surface-2: #181b24;
+  --bg-sidebar: rgba(12, 13, 18, 0.78);
+  --bg-topbar-scrolled: rgba(5, 6, 8, 0.76);
+  --accent-primary: #0a84ff;
+  --accent-primary-text: #ffffff;
+  --accent-tint: rgba(10, 132, 255, 0.18);
+  --accent-border: rgba(10, 132, 255, 0.45);
+  --accent-shadow: rgba(10, 132, 255, 0.28);
+  --ap-hero-cta-bg: #ffffff;
+  --ap-hero-cta-text: #090a0d;
+  --ap-glass-bg: linear-gradient(135deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.03) 48%, rgba(255, 255, 255, 0.08) 100%);
+  --ap-glass-hover: linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.08) 50%, rgba(255, 255, 255, 0.14) 100%);
+  --ap-glass-border: transparent;
+  --ap-glass-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.56),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.16),
+    inset 1px 0 0 rgba(255, 255, 255, 0.34),
+    inset -1px 0 0 rgba(255, 255, 255, 0.14),
+    0 2px 6px rgba(0, 0, 0, 0.28),
+    0 14px 36px rgba(0, 0, 0, 0.34);
+  --ap-pill-active-bg: rgba(255, 255, 255, 0.18);
+  --ap-pill-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48), 0 2px 10px rgba(0, 0, 0, 0.18);
+  --ap-glass-blur: blur(6px) saturate(165%);
+  --ap-glass-text: #f5f7fa;
+  --ap-glass-text-muted: rgba(245, 247, 250, 0.70);
+  --ap-close-hover: #ff453a;
+}
+
+html[data-cinema-theme="appletv"][data-theme="light"] {
+  --bg-canvas: #f5f5f7;
+  --bg-surface: #ffffff;
+  --bg-surface-2: #e7ebf2;
+  --bg-sidebar: rgba(255, 255, 255, 0.78);
+  --bg-topbar-scrolled: rgba(245, 245, 247, 0.86);
+  --accent-primary: #007aff;
+  --accent-primary-text: #ffffff;
+  --accent-tint: rgba(0, 122, 255, 0.13);
+  --accent-border: rgba(0, 122, 255, 0.38);
+  --accent-shadow: rgba(0, 122, 255, 0.22);
+  --ap-hero-cta-bg: #111318;
+  --ap-hero-cta-text: #ffffff;
+  --ap-glass-bg: linear-gradient(135deg, rgba(255, 255, 255, 0.46) 0%, rgba(255, 255, 255, 0.18) 52%, rgba(255, 255, 255, 0.34) 100%);
+  --ap-glass-hover: linear-gradient(135deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.32) 52%, rgba(255, 255, 255, 0.48) 100%);
+  --ap-glass-border: transparent;
+  --ap-glass-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.08),
+    inset 1px 0 0 rgba(255, 255, 255, 0.72),
+    0 2px 8px rgba(15, 23, 42, 0.07),
+    0 14px 34px rgba(15, 23, 42, 0.12);
+  --ap-pill-active-bg: rgba(17, 19, 24, 0.09);
+  --ap-pill-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 2px 8px rgba(15, 23, 42, 0.08);
+  --ap-glass-blur: blur(8px) saturate(160%);
+  --ap-glass-text: #111318;
+  --ap-glass-text-muted: rgba(17, 19, 24, 0.70);
+  --ap-close-hover: #ff3b30;
+}
+
+html[data-cinema-theme="appletv"][data-theme="dark"][data-ui-style="pure"] {
+  --ap-glass-bg: #1c1f29;
+  --ap-glass-hover: #282c3a;
+  --ap-glass-border: rgba(255, 255, 255, 0.14);
+  --ap-glass-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+  --ap-glass-blur: none;
+  --ap-glass-text: #f5f7fa;
+  --ap-glass-text-muted: rgba(245, 247, 250, 0.72);
+  --ap-pill-active-bg: #2e3344;
+  --ap-pill-active-shadow: none;
+}
+html[data-cinema-theme="appletv"][data-theme="light"][data-ui-style="pure"] {
+  --ap-glass-bg: #ffffff;
+  --ap-glass-hover: #e8ecf4;
+  --ap-glass-border: rgba(15, 23, 42, 0.12);
+  --ap-glass-shadow: 0 2px 8px rgba(15, 23, 42, 0.10);
+  --ap-glass-blur: none;
+  --ap-glass-text: #111318;
+  --ap-glass-text-muted: rgba(17, 24, 39, 0.68);
+  --ap-pill-active-bg: #e5e8f0;
+  --ap-pill-active-shadow: none;
+}
+
+/* ==========================================================================
+   真·4 层叠压渐进羽化顶栏（彻底消除分界线）
+   ========================================================================== */
+html[data-cinema-theme="appletv"] .ap-progressive-header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 140px;
+  z-index: 480;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 280ms ease;
+}
+html[data-cinema-theme="appletv"]:has(.cinema-topbar.is-scrolled) .ap-progressive-header {
+  opacity: 1;
+}
+html[data-cinema-theme="appletv"] .ap-pb-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+html[data-cinema-theme="appletv"] .ap-pb-1 {
+  backdrop-filter: blur(4px) saturate(1.16);
+  -webkit-backdrop-filter: blur(4px) saturate(1.16);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 42%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 42%, transparent 100%);
+}
+html[data-cinema-theme="appletv"] .ap-pb-2 {
+  backdrop-filter: blur(10px) saturate(1.22);
+  -webkit-backdrop-filter: blur(10px) saturate(1.22);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 32%, transparent 82%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 32%, transparent 82%);
+}
+html[data-cinema-theme="appletv"] .ap-pb-3 {
+  backdrop-filter: blur(20px) saturate(1.28);
+  -webkit-backdrop-filter: blur(20px) saturate(1.28);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 22%, transparent 60%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 22%, transparent 60%);
+}
+html[data-cinema-theme="appletv"][data-theme="dark"] .ap-pb-4 {
+  backdrop-filter: blur(34px) saturate(1.35);
+  -webkit-backdrop-filter: blur(34px) saturate(1.35);
+  background: linear-gradient(to bottom, rgba(5, 6, 8, 0.36) 0%, rgba(5, 6, 8, 0.12) 55%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 16%, transparent 42%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 16%, transparent 42%);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .ap-pb-4 {
+  backdrop-filter: blur(26px) saturate(1.25);
+  -webkit-backdrop-filter: blur(26px) saturate(1.25);
+  background: transparent;
+  mask-image: linear-gradient(to bottom, #000 0%, #000 14%, transparent 38%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 14%, transparent 38%);
+}
+html[data-cinema-theme="appletv"][data-theme="light"]:has(.cinema-topbar.is-scrolled) .ap-pb-4 {
+  background: linear-gradient(to bottom, rgba(245, 245, 247, 0.76) 0%, rgba(245, 245, 247, 0.24) 58%, transparent 100%);
+}
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .ap-progressive-header {
+  display: none;
+}
+
+/* ==========================================================================
+   悬浮液态玻璃顶栏 + 玻璃叠玻璃滑块 + 44px 窗口控制胶囊
+   ========================================================================== */
+html[data-cinema-theme="appletv"] .cinema-topbar {
+  height: 76px;
+  padding: 0 156px 0 26px;
+}
+html[data-cinema-theme="appletv"] .cinema-topbar.is-scrolled {
+  background: transparent;
+  border-bottom-color: transparent;
+}
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cinema-topbar.is-scrolled {
+  background: var(--bg-topbar-scrolled);
+  border-bottom-color: var(--border-subtle);
+}
+
+html[data-cinema-theme="appletv"] .app-shell.has-cinema-topbar .page-shell {
+  padding-top: 88px;
+}
+html[data-cinema-theme="appletv"] .app-shell.has-cinema-topbar .settings-desk {
+  padding-top: 80px;
+}
+html[data-cinema-theme="appletv"] .app-shell.has-cinema-topbar .detail-hero-banner.is-fullbleed-cinema {
+  padding-top: 108px;
+}
+
+html[data-cinema-theme="appletv"] .cinema-brand-btn,
+html[data-cinema-theme="appletv"] .cinema-apple-pill,
+html[data-cinema-theme="appletv"] .cinema-source-pill,
+html[data-cinema-theme="appletv"] .glass-icon-btn,
+html[data-cinema-theme="appletv"] .cinema-btn-glass {
+  background: var(--ap-glass-bg);
+  backdrop-filter: var(--ap-glass-blur);
+  -webkit-backdrop-filter: var(--ap-glass-blur);
+  border: none;
+  box-shadow: var(--ap-glass-shadow);
+  color: var(--ap-glass-text);
+  transition: transform 420ms var(--spring-snappy), background-color 220ms ease, box-shadow 260ms ease;
+}
+
+html[data-cinema-theme="appletv"] .cinema-brand-btn {
+  height: 44px;
+  padding: 0 16px 0 12px;
+  border-radius: 999px;
+}
+html[data-cinema-theme="appletv"] .cinema-brand-btn:hover,
+html[data-cinema-theme="appletv"] .cinema-source-pill:hover,
+html[data-cinema-theme="appletv"] .glass-icon-btn:hover,
+html[data-cinema-theme="appletv"] .cinema-btn-glass:hover {
+  background: var(--ap-glass-hover);
+  transform: scale(1.03);
+}
+html[data-cinema-theme="appletv"] .cinema-source-pill {
+  height: 44px;
+  padding: 0 15px;
+  font-size: 13px;
+}
+
+html[data-cinema-theme="appletv"] .cinema-apple-pill {
+  height: 48px;
+  padding: 4px;
+  gap: 2px;
+  transition: transform 340ms cubic-bezier(0.175, 0.885, 0.32, 1.275), box-shadow 240ms ease, border-color 220ms ease;
+}
+html[data-cinema-theme="appletv"] .cinema-apple-pill:hover {
+  transform: scale(1.018);
+  border-color: rgba(255, 255, 255, 0.44);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.62), 0 14px 36px rgba(0, 0, 0, 0.36);
+}
+html[data-cinema-theme="appletv"] .cinema-pill-slider {
+  top: 4px;
+  bottom: 4px;
+  background: var(--ap-pill-active-bg);
+  box-shadow: var(--ap-pill-active-shadow);
+  transition: transform 520ms var(--spring-bouncy), width 520ms var(--spring-bouncy), opacity 160ms ease;
+}
+html[data-cinema-theme="appletv"] .cinema-nav-tab {
+  height: 40px;
+  padding: 0 18px;
+  font-size: 14px;
+  font-weight: 600;
+  border-radius: 999px;
+  color: var(--ap-glass-text-muted);
+  transition: transform 280ms cubic-bezier(0.175, 0.885, 0.32, 1.275), background-color 200ms ease, color 180ms ease;
+}
+html[data-cinema-theme="appletv"] .cinema-nav-tab:not(.is-active):hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  transform: scale(1.04);
+}
+html[data-cinema-theme="appletv"] .cinema-nav-tab:active {
+  transform: scale(0.95) !important;
+}
+html[data-cinema-theme="appletv"] .cinema-nav-tab.is-active {
+  color: var(--ap-glass-text);
+}
+
+html[data-cinema-theme="appletv"] .glass-icon-btn {
+  width: 44px;
+  height: 44px;
+}
+html[data-cinema-theme="appletv"] .glass-icon-btn.is-active {
+  background: var(--ap-pill-active-bg);
+  color: var(--ap-glass-text);
+  border-color: var(--ap-glass-border);
+  box-shadow: var(--ap-pill-active-shadow), var(--ap-glass-shadow);
+}
+html[data-cinema-theme="appletv"] .cinema-detail-crumb {
+  height: 42px;
+  padding: 0 16px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  background: var(--ap-glass-bg);
+  backdrop-filter: var(--ap-glass-blur);
+  -webkit-backdrop-filter: var(--ap-glass-blur);
+  border: 1px solid var(--ap-glass-border);
+  box-shadow: var(--ap-glass-shadow);
+  color: var(--ap-glass-text);
+}
+
+html[data-cinema-theme="appletv"] .win-controls {
+  top: 16px;
+  right: 22px;
+  height: 44px;
+  padding: 4px;
+  gap: 2px;
+  border-radius: 999px;
+  background: var(--ap-glass-bg);
+  backdrop-filter: var(--ap-glass-blur);
+  -webkit-backdrop-filter: var(--ap-glass-blur);
+  border: none;
+  box-shadow: var(--ap-glass-shadow);
+}
+html[data-cinema-theme="appletv"] .win-btn {
+  width: 36px;
+  height: 34px;
+  border-radius: 999px;
+  color: var(--ap-glass-text);
+  transition: transform 400ms var(--spring-snappy), background-color 180ms ease, color 180ms ease;
+}
+html[data-cinema-theme="appletv"] .win-btn:hover {
+  background: var(--ap-glass-hover);
+  transform: scale(1.06);
+}
+html[data-cinema-theme="appletv"] .win-btn:active {
+  transform: scale(0.9);
+}
+html[data-cinema-theme="appletv"] .win-btn-close:hover {
+  background: var(--ap-close-hover);
+  color: #ffffff;
+}
+
+/* 顶栏胶囊局部亮度自适应反色（纯白/强光背景防吃字） */
+html[data-cinema-theme="appletv"] .cinema-brand-btn,
+html[data-cinema-theme="appletv"] .cinema-source-pill,
+html[data-cinema-theme="appletv"] .cinema-apple-pill,
+html[data-cinema-theme="appletv"] .glass-icon-btn,
+html[data-cinema-theme="appletv"] .cinema-detail-crumb,
+html[data-cinema-theme="appletv"] .win-controls {
+  transition: transform 420ms var(--spring-snappy), background 240ms ease, box-shadow 240ms ease, color 240ms ease;
+}
+html[data-cinema-theme="appletv"] [data-lg-tone="on-dark"] {
+  color: #f5f7fa;
+}
+html[data-cinema-theme="appletv"] [data-lg-tone="on-dark"] svg,
+html[data-cinema-theme="appletv"] [data-lg-tone="on-dark"] span {
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.34));
+}
+html[data-cinema-theme="appletv"] .cinema-brand-btn[data-lg-tone="on-light"],
+html[data-cinema-theme="appletv"] .cinema-source-pill[data-lg-tone="on-light"],
+html[data-cinema-theme="appletv"] .cinema-apple-pill[data-lg-tone="on-light"],
+html[data-cinema-theme="appletv"] .glass-icon-btn[data-lg-tone="on-light"],
+html[data-cinema-theme="appletv"] .cinema-detail-crumb[data-lg-tone="on-light"],
+html[data-cinema-theme="appletv"] .win-controls[data-lg-tone="on-light"] {
+  color: #111318 !important;
+  background: rgba(255, 255, 255, 0.46) !important;
+  border-color: rgba(15, 23, 42, 0.16) !important;
+  box-shadow:
+    0 0 0 0.5px rgba(15, 23, 42, 0.16),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.92),
+    inset 0 -1px 0.5px rgba(15, 23, 42, 0.08),
+    0 10px 28px rgba(15, 23, 42, 0.14) !important;
+}
+html[data-cinema-theme="appletv"] [data-lg-tone="on-light"]::before {
+  opacity: 0.25 !important;
+}
+html[data-cinema-theme="appletv"] [data-lg-tone="on-light"] svg,
+html[data-cinema-theme="appletv"] [data-lg-tone="on-light"] span {
+  filter: none !important;
+}
+html[data-cinema-theme="appletv"] .cinema-apple-pill[data-lg-tone="on-light"] .cinema-nav-tab {
+  color: rgba(17, 19, 24, 0.68);
+}
+html[data-cinema-theme="appletv"] .cinema-apple-pill[data-lg-tone="on-light"] .cinema-nav-tab:not(.is-active):hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: #111318;
+}
+html[data-cinema-theme="appletv"] .cinema-apple-pill[data-lg-tone="on-light"] .cinema-nav-tab.is-active {
+  color: #111318;
+}
+html[data-cinema-theme="appletv"] .cinema-apple-pill[data-lg-tone="on-light"] .cinema-pill-slider {
+  background: rgba(17, 19, 24, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78), 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+html[data-cinema-theme="appletv"] .win-controls[data-lg-tone="on-light"] .win-btn {
+  color: #14161a;
+}
+html[data-cinema-theme="appletv"] .win-controls[data-lg-tone="on-light"] .win-btn-close:hover {
+  color: #ffffff;
+}
+
+/* 全站 Apple 级微动效（悬停弹簧 + 按压回弹 + 图标语义微动） */
+html[data-cinema-theme="appletv"] .circle-icon-btn,
+html[data-cinema-theme="appletv"] .chip-btn,
+html[data-cinema-theme="appletv"] .btn-tonal-pill,
+html[data-cinema-theme="appletv"] .btn-primary-pill,
+html[data-cinema-theme="appletv"] .pl-icon-btn,
+html[data-cinema-theme="appletv"] .pl-pill-btn,
+html[data-cinema-theme="appletv"] .episode-chip,
+html[data-cinema-theme="appletv"] .cinema-drawer-item,
+html[data-cinema-theme="appletv"] .settings-nav-item {
+  transition: transform 380ms var(--spring-snappy), background-color 200ms ease, border-color 200ms ease, box-shadow 220ms ease, color 180ms ease;
+}
+html[data-cinema-theme="appletv"] .circle-icon-btn:hover,
+html[data-cinema-theme="appletv"] .pl-icon-btn:hover {
+  transform: scale(1.06);
+}
+html[data-cinema-theme="appletv"] .circle-icon-btn:active,
+html[data-cinema-theme="appletv"] .glass-icon-btn:active,
+html[data-cinema-theme="appletv"] .chip-btn:active,
+html[data-cinema-theme="appletv"] .btn-tonal-pill:active,
+html[data-cinema-theme="appletv"] .btn-primary-pill:active,
+html[data-cinema-theme="appletv"] .pl-icon-btn:active,
+html[data-cinema-theme="appletv"] .pl-pill-btn:active,
+html[data-cinema-theme="appletv"] .episode-chip:active {
+  transform: scale(0.92) !important;
+}
+html[data-cinema-theme="appletv"] .switch-thumb {
+  transition: transform 340ms var(--spring-bouncy), width 220ms ease;
+}
+html[data-cinema-theme="appletv"] .switch:active .switch-thumb {
+  width: 24px;
+}
+
+/* ==========================================================================
+   Hero 巨幕渐进羽化 + 浅色模式通透不发雾
+   ========================================================================== */
+@keyframes apHeroImgIn {
+  from { opacity: 0.25; transform: scale(1.03); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes apHeroTextIn {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+html[data-cinema-theme="appletv"] .hero-backdrop-img.is-hero-entering {
+  animation: apHeroImgIn 560ms var(--cinema-ease-out) both;
+}
+html[data-cinema-theme="appletv"] .hero-content.is-hero-entering {
+  animation: apHeroTextIn 440ms var(--spring-sheet) both;
+}
+
+html[data-cinema-theme="appletv"] .progressive-blur-edge {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 220px;
+  pointer-events: none;
+  z-index: 1;
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.16) 28%, rgba(0, 0, 0, 0.68) 66%, #000 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.16) 28%, rgba(0, 0, 0, 0.68) 66%, #000 100%);
+}
+html[data-cinema-theme="appletv"][data-theme="dark"] .hero-feather-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(5, 6, 8, 0.08) 0%, transparent 18%, transparent 48%, rgba(5, 6, 8, 0.22) 65%, rgba(5, 6, 8, 0.72) 86%, var(--bg-canvas) 100%),
+    linear-gradient(90deg, var(--bg-canvas) 0%, rgba(5, 6, 8, 0.72) 22%, rgba(5, 6, 8, 0.26) 46%, transparent 72%);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .progressive-blur-edge {
+  display: block;
+  height: 150px;
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.45) 55%, #000 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.45) 55%, #000 100%);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .hero-feather-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, transparent 0%, transparent 62%, rgba(245, 245, 247, 0.28) 76%, rgba(245, 245, 247, 0.78) 89%, #f5f5f7 100%),
+    radial-gradient(ellipse 56% 58% at 18% 58%, rgba(10, 12, 18, 0.56) 0%, rgba(10, 12, 18, 0.24) 48%, transparent 76%);
+}
+
+html[data-cinema-theme="appletv"] .hero-immersive-stage.is-cinema-fullbleed {
+  margin: 0 0 14px;
+  padding: 0;
+}
+html[data-cinema-theme="appletv"] .hero-immersive-stage.is-cinema-fullbleed .hero-backdrop-wrap {
+  height: clamp(540px, 74vh, 720px);
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+  padding: 112px 48px 54px;
+}
+html[data-cinema-theme="appletv"] .hero-nav-arrow {
+  display: none !important;
+}
+html[data-cinema-theme="appletv"] .hero-immersive-stage.is-cinema-fullbleed .hero-backdrop-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 16%;
+}
+html[data-cinema-theme="appletv"] .hero-immersive-stage.is-cinema-fullbleed .hero-content {
+  position: relative;
+  z-index: 4;
+  max-width: 620px;
+  gap: 11px;
+}
+html[data-cinema-theme="appletv"] .hero-immersive-stage.is-cinema-fullbleed .hero-title-text {
+  font-size: clamp(32px, 4vw, 52px);
+  font-weight: 900;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .hero-title-text,
+html[data-cinema-theme="appletv"][data-theme="light"] .detail-hero-title {
+  color: #ffffff;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.58);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .hero-overview,
+html[data-cinema-theme="appletv"][data-theme="light"] .hero-meta-row,
+html[data-cinema-theme="appletv"][data-theme="light"] .detail-hero-inline-desc {
+  color: rgba(255, 255, 255, 0.90);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .hero-dot {
+  background: rgba(17, 19, 24, 0.28);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .hero-dot.is-active {
+  background: #111318;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .hero-immersive-stage .cinema-btn-glass,
+html[data-cinema-theme="appletv"][data-theme="light"] .hero-immersive-stage .glass-icon-btn,
+html[data-cinema-theme="appletv"][data-theme="light"] .detail-hero-banner .btn-tonal-pill {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(255, 255, 255, 0.88);
+  color: #111318;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 8px 22px rgba(15, 23, 42, 0.12);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .hero-immersive-stage .cinema-btn-glass:hover,
+html[data-cinema-theme="appletv"][data-theme="light"] .hero-immersive-stage .glass-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.92);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .hero-immersive-stage .cinema-apple-spec {
+  background: rgba(255, 255, 255, 0.76);
+  border-color: rgba(15, 23, 42, 0.08);
+  color: #111318;
+}
+html[data-cinema-theme="appletv"] .hero-nav-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 6;
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: var(--ap-glass-bg);
+  backdrop-filter: var(--ap-glass-blur);
+  -webkit-backdrop-filter: var(--ap-glass-blur);
+  border: 1px solid var(--ap-glass-border);
+  box-shadow: var(--ap-glass-shadow);
+  color: var(--ap-glass-text);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 200ms ease, transform 380ms var(--spring-bouncy), background-color 180ms ease;
+}
+html[data-cinema-theme="appletv"] .hero-backdrop-wrap:hover .hero-nav-arrow {
+  opacity: 1;
+}
+html[data-cinema-theme="appletv"] .hero-nav-arrow.is-prev { left: 18px; }
+html[data-cinema-theme="appletv"] .hero-nav-arrow.is-next { right: 18px; }
+html[data-cinema-theme="appletv"] .hero-nav-arrow:hover {
+  background: var(--ap-glass-hover);
+  transform: translateY(-50%) scale(1.08);
+}
+html[data-cinema-theme="appletv"] .hero-nav-arrow:active {
+  transform: translateY(-50%) scale(0.92);
+}
+html[data-cinema-theme="appletv"] .cinema-apple-spec {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--ap-glass-bg);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--ap-glass-border);
+  color: var(--ap-glass-text);
+}
+html[data-cinema-theme="appletv"] .cinema-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+html[data-cinema-theme="appletv"] .cinema-btn-play {
+  height: 46px;
+  padding: 0 26px;
+  border-radius: 999px;
+  border: none;
+  background: var(--ap-hero-cta-bg);
+  color: var(--ap-hero-cta-text);
+  font-size: 14.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  transition: transform 420ms var(--spring-bouncy), opacity 180ms ease;
+}
+html[data-cinema-theme="appletv"] .cinema-btn-play:hover {
+  transform: scale(1.04);
+}
+html[data-cinema-theme="appletv"] .cinema-hero-actions .glass-icon-btn {
+  width: 46px;
+  height: 46px;
+}
+html[data-cinema-theme="appletv"] .cinema-btn-glass {
+  height: 46px;
+  padding: 0 22px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+/* ==========================================================================
+   玻璃分类标签 + 16:9 宽银幕画册卡（1px 顶部镜面高光 + 弹簧悬停）
+   ========================================================================== */
+html[data-cinema-theme="appletv"] .chips-scroller {
+  padding-left: 48px;
+  padding-right: 48px;
+  gap: 10px;
+}
+html[data-cinema-theme="appletv"] .chips-scroller .chip-btn {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.065);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  color: var(--text-secondary);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .chips-scroller .chip-btn {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(15, 23, 42, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+html[data-cinema-theme="appletv"] .chips-scroller .chip-btn.is-active {
+  background: var(--accent-primary);
+  color: var(--accent-primary-text);
+  border-color: transparent;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+
+html[data-cinema-theme="appletv"] .discover-rail-section {
+  padding-left: 48px;
+  padding-right: 48px;
+}
+html[data-cinema-theme="appletv"] .apple-wide-card {
+  flex: 0 0 var(--wide-card-w, 290px);
+  width: var(--wide-card-w, 290px);
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--text-primary);
+  transition: transform 480ms var(--spring-bouncy);
+}
+html[data-cinema-theme="appletv"] .apple-wide-card:hover {
+  transform: translateY(-5px) scale(1.025);
+}
+html[data-cinema-theme="appletv"] .apple-wide-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 18px;
+  overflow: hidden;
+  background: var(--bg-surface);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 12px 30px rgba(0, 0, 0, 0.34);
+  transition: box-shadow 260ms ease, border-color 200ms ease;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .apple-wide-thumb {
+  border-color: rgba(15, 23, 42, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 12px 26px rgba(15, 23, 42, 0.12);
+}
+html[data-cinema-theme="appletv"] .apple-wide-card:hover .apple-wide-thumb {
+  border-color: rgba(255, 255, 255, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 22px 44px rgba(0, 0, 0, 0.45);
+}
+html[data-cinema-theme="appletv"] .apple-wide-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+html[data-cinema-theme="appletv"] .apple-wide-title {
+  margin-top: 10px;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-cinema-theme="appletv"] .apple-wide-sub {
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-cinema-theme="appletv"] .poster-thumb,
+html[data-cinema-theme="appletv"] .cw-thumb {
+  border-radius: 18px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 12px 28px rgba(0, 0, 0, 0.32);
+}
+html[data-cinema-theme="appletv"] .cw-progress span {
+  background: var(--accent-primary);
+}
+
+/* ==========================================================================
+   Apple macOS / tvOS 风格设置页（玻璃分层 inset-grouped + 弹性开关）
+   ========================================================================== */
+html[data-cinema-theme="appletv"] .settings-nav {
+  background: transparent;
+  border-right-color: var(--border-subtle);
+}
+html[data-cinema-theme="appletv"] .settings-nav-item {
+  border-radius: 12px;
+}
+html[data-cinema-theme="appletv"] .settings-nav-item.is-active {
+  background: var(--ap-pill-active-bg);
+  color: var(--text-primary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+html[data-cinema-theme="appletv"] .set-card {
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 14px 36px rgba(0, 0, 0, 0.28);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .set-card {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(15, 23, 42, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 10px 28px rgba(15, 23, 42, 0.07);
+}
+html[data-cinema-theme="appletv"] .set-card-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+html[data-cinema-theme="appletv"] .seg-control {
+  border-radius: 999px;
+  padding: 3px;
+}
+html[data-cinema-theme="appletv"] .seg-btn {
+  border-radius: 999px;
+}
+html[data-cinema-theme="appletv"] .m3-switch {
+  transition: background-color 240ms ease;
+}
+html[data-cinema-theme="appletv"] .m3-switch.is-on {
+  background: #34c759;
+  border-color: #34c759;
+}
+html[data-cinema-theme="appletv"] .m3-switch::after,
+html[data-cinema-theme="appletv"] .m3-switch.is-on::after {
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+  transition: transform 420ms var(--spring-bouncy), width 180ms ease;
+}
+html[data-cinema-theme="appletv"] .m3-switch:active::after {
+  width: 24px;
+}
+html[data-cinema-theme="appletv"] .seg-btn,
+html[data-cinema-theme="appletv"] .chip-btn,
+html[data-cinema-theme="appletv"] .btn-tonal-pill,
+html[data-cinema-theme="appletv"] .btn-primary-pill {
+  transition: transform 380ms var(--spring-bouncy), background-color 200ms ease, color 180ms ease, box-shadow 220ms ease, border-color 180ms ease;
+}
+html[data-cinema-theme="appletv"] .btn-tonal-pill:hover,
+html[data-cinema-theme="appletv"] .btn-primary-pill:hover,
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema .btn-tonal-pill:hover,
+html[data-cinema-theme="appletv"] .chips-scroller .chip-btn:hover {
+  transform: translateY(-1px) scale(1.04);
+}
+html[data-cinema-theme="appletv"] .chips-scroller .chip-btn {
+  height: 34px;
+  padding: 0 15px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 4px 12px rgba(0, 0, 0, 0.18);
+  color: rgba(245, 247, 250, 0.90);
+}
+html[data-cinema-theme="appletv"] .chips-scroller .chip-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .chips-scroller .chip-btn {
+  background: rgba(255, 255, 255, 0.90);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.98), 0 2px 10px rgba(15, 23, 42, 0.07);
+  color: #14161a;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .chips-scroller .chip-btn:hover {
+  background: #ffffff;
+  border-color: rgba(0, 122, 255, 0.28);
+  box-shadow: inset 0 1px 0 #ffffff, 0 6px 16px rgba(15, 23, 42, 0.10);
+}
+html[data-cinema-theme="appletv"] .chips-scroller .chip-btn.is-active {
+  background: var(--accent-primary);
+  border-color: transparent;
+  color: var(--accent-primary-text);
+}
+html[data-cinema-theme="appletv"] .web-browser-bar {
+  border-radius: 999px;
+  background: var(--ap-glass-bg);
+  backdrop-filter: var(--ap-glass-blur);
+  -webkit-backdrop-filter: var(--ap-glass-blur);
+  border: none;
+  box-shadow: var(--ap-glass-shadow);
+}
+html[data-cinema-theme="appletv"] .web-canvas-slot {
+  border-radius: 22px;
+}
+
+/* ==========================================================================
+   Apple TV+ 详情页
+   ========================================================================== */
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema {
+  min-height: clamp(470px, 64vh, 620px);
+  padding-top: 120px;
+  padding-bottom: 38px;
+}
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema .detail-backdrop-banner img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.92;
+  object-position: center 16%;
+}
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema .detail-backdrop-banner::after {
+  display: none;
+}
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema .detail-hero-poster {
+  display: none;
+}
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema .detail-hero-body {
+  max-width: 680px;
+}
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema .detail-hero-title {
+  font-size: clamp(32px, 3.8vw, 46px);
+  font-weight: 900;
+  letter-spacing: -0.025em;
+}
+html[data-cinema-theme="appletv"] .detail-hero-inline-desc {
+  max-width: 580px;
+  font-size: 13.5px;
+  line-height: 1.62;
+  color: var(--ap-glass-text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 2px;
+}
+html[data-cinema-theme="appletv"] .detail-card {
+  border-radius: 20px;
+}
+
+/* ==========================================================================
+   Apple TV+ Web 播放页：居中悬浮液态玻璃控制坞（Floating Glass Dock）
+   ========================================================================== */
+html[data-cinema-theme="appletv"] .player-hud-top {
+  background: transparent;
+  padding: 16px 140px 24px 22px;
+  transition: opacity 240ms ease, transform 240ms var(--cinema-ease-out), visibility 240ms ease;
+}
+html[data-cinema-theme="appletv"] .player-hud-top .circle-icon-btn,
+html[data-cinema-theme="appletv"] .player-hud-top .pl-pill-btn,
+html[data-cinema-theme="appletv"] .player-hud-top .pl-title-pill,
+html[data-cinema-theme="appletv"] .player-hud-bottom .pl-pill-btn,
+html[data-cinema-theme="appletv"] .player-hud-bottom .pl-icon-btn {
+  height: 36px;
+  border-radius: 999px;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.08) 52%, rgba(255, 255, 255, 0.14) 100%);
+  backdrop-filter: blur(22px) saturate(190%);
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.44),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.10),
+    0 8px 22px rgba(0, 0, 0, 0.32);
+  color: #f5f7fa;
+  transition: transform 300ms var(--spring-bouncy), background-color 180ms ease, border-color 180ms ease, box-shadow 220ms ease;
+}
+html[data-cinema-theme="appletv"] .player-hud-top .circle-icon-btn:hover,
+html[data-cinema-theme="appletv"] .player-hud-top .pl-pill-btn:hover,
+html[data-cinema-theme="appletv"] .player-hud-bottom .pl-pill-btn:hover,
+html[data-cinema-theme="appletv"] .player-hud-bottom .pl-icon-btn:hover {
+  transform: translateY(-1px) scale(1.06);
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0.14) 55%, rgba(255, 255, 255, 0.22) 100%);
+  border-color: rgba(255, 255, 255, 0.38);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.62),
+    0 12px 28px rgba(0, 0, 0, 0.42);
+}
+html[data-cinema-theme="appletv"] .player-hud-top .pl-title-pill {
+  padding: 0 16px;
+}
+html[data-cinema-theme="appletv"] .player-hud-bottom {
+  width: min(920px, calc(100% - 44px));
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  bottom: 22px;
+  padding: 16px 22px 15px;
+  border-radius: 28px;
+  background: linear-gradient(145deg, rgba(46, 52, 68, 0.56) 0%, rgba(20, 24, 34, 0.48) 54%, rgba(30, 34, 46, 0.60) 100%);
+  backdrop-filter: blur(28px) saturate(195%);
+  -webkit-backdrop-filter: blur(28px) saturate(195%);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.46),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.12),
+    0 22px 54px rgba(0, 0, 0, 0.56);
+  transition: opacity 240ms ease, transform 480ms var(--spring-sheet), visibility 240ms ease;
+}
+html[data-cinema-theme="appletv"] .app-shell.player-hud-hidden .player-hud-bottom {
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, 16px) scale(0.97);
+}
+html[data-cinema-theme="appletv"] .app-shell.player-hud-hidden .player-hud-top {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-10px);
+}
+html[data-cinema-theme="appletv"] .player-seek-rail {
+  height: 4px;
+  border-radius: 999px;
+  transition: height 220ms var(--spring-snappy);
+}
+html[data-cinema-theme="appletv"] .player-seek-track:hover .player-seek-rail {
+  height: 8px;
+}
+html[data-cinema-theme="appletv"] .pl-pill-btn {
+  border-radius: 999px;
+}
+html[data-cinema-theme="appletv"] .player-drawer.is-floating {
+  border-radius: 22px 0 0 22px;
+  background: linear-gradient(155deg, rgba(28, 32, 42, 0.56) 0%, rgba(14, 16, 22, 0.72) 100%);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: none;
+  box-shadow: var(--ap-glass-shadow);
+}
+
+/* ==========================================================================
+   全站统一：详情页 · 搜索页 · 收藏/历史/下载 · 抽屉弹窗 · 设置表单 · 播放器控件
+   ========================================================================== */
+
+/* 1. 详情页（按钮、选集、简介/信息卡片、更多菜单） */
+html[data-cinema-theme="appletv"] .detail-body {
+  padding-left: 48px;
+  padding-right: 48px;
+  gap: 20px;
+}
+html[data-cinema-theme="appletv"] .detail-card {
+  padding: 20px 24px;
+  box-sizing: border-box;
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.095);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 16px 38px rgba(0, 0, 0, 0.30);
+}
+html[data-cinema-theme="appletv"] .detail-overview-grid {
+  align-items: stretch;
+  border-top: none;
+  padding-top: 0;
+  gap: 20px;
+}
+html[data-cinema-theme="appletv"] .detail-overview-grid .detail-card {
+  border: 1px solid rgba(255, 255, 255, 0.095);
+  height: 100%;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .detail-overview-grid .detail-card {
+  border-color: rgba(0, 0, 0, 0.06);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .detail-card {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(15, 23, 42, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 12px 28px rgba(15, 23, 42, 0.07);
+}
+html[data-cinema-theme="appletv"] .detail-btn-row .btn-primary-pill {
+  height: 46px;
+  padding: 0 26px;
+  border-radius: 999px;
+  font-size: 14.5px;
+  font-weight: 700;
+  transition: transform 420ms var(--spring-bouncy), opacity 180ms ease;
+}
+html[data-cinema-theme="appletv"] .detail-btn-row .btn-primary-pill:hover {
+  transform: scale(1.04);
+}
+html[data-cinema-theme="appletv"] .detail-btn-row .btn-tonal-pill {
+  height: 46px;
+  padding: 0 20px;
+  border-radius: 999px;
+  background: var(--ap-glass-bg);
+  backdrop-filter: var(--ap-glass-blur);
+  -webkit-backdrop-filter: var(--ap-glass-blur);
+  border: 1px solid var(--ap-glass-border);
+  box-shadow: var(--ap-glass-shadow);
+  color: var(--ap-glass-text);
+}
+html[data-cinema-theme="appletv"] .detail-btn-row .btn-tonal-pill:hover {
+  background: var(--ap-glass-hover);
+  transform: scale(1.03);
+}
+html[data-cinema-theme="appletv"] .episode-chip,
+html[data-cinema-theme="appletv"] .ep-range-pill {
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  transition: transform 380ms var(--spring-snappy), background-color 180ms ease, border-color 180ms ease;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .episode-chip,
+html[data-cinema-theme="appletv"][data-theme="light"] .ep-range-pill {
+  background: rgba(15, 23, 42, 0.045);
+  border-color: rgba(15, 23, 42, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+html[data-cinema-theme="appletv"] .episode-chip:hover,
+html[data-cinema-theme="appletv"] .ep-range-pill:hover {
+  background: var(--ap-pill-active-bg);
+  border-color: var(--ap-glass-border);
+  transform: translateY(-1px);
+}
+html[data-cinema-theme="appletv"] .episode-chip.is-active,
+html[data-cinema-theme="appletv"] .ep-range-pill.is-active {
+  background: var(--accent-primary);
+  color: var(--accent-primary-text);
+  border-color: transparent;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.24);
+}
+html[data-cinema-theme="appletv"] .ep-jump-box {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .ep-jump-box {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.09);
+}
+html[data-cinema-theme="appletv"] .detail-more-menu {
+  top: 76px;
+  right: 158px;
+  border-radius: 18px;
+  background: var(--ap-glass-bg);
+  backdrop-filter: blur(34px) saturate(180%);
+  -webkit-backdrop-filter: blur(34px) saturate(180%);
+  border: 1px solid var(--ap-glass-border);
+  box-shadow: var(--ap-glass-shadow);
+}
+
+/* 2. 聚合搜索页 + 收藏 / 历史 / 下载页（page-shell 通用） */
+html[data-cinema-theme="appletv"] .page-shell {
+  padding-left: 48px;
+  padding-right: 48px;
+}
+html[data-cinema-theme="appletv"] .page-header .page-title {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+}
+html[data-cinema-theme="appletv"] .search-input-wrap,
+html[data-cinema-theme="appletv"] .search-pill-box {
+  height: 46px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .search-input-wrap,
+html[data-cinema-theme="appletv"][data-theme="light"] .search-pill-box {
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 4px 16px rgba(15, 23, 42, 0.06);
+}
+html[data-cinema-theme="appletv"] .search-input-wrap:focus-within,
+html[data-cinema-theme="appletv"] .search-pill-box:focus-within {
+  border-color: rgba(255, 255, 255, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 3px rgba(10, 132, 255, 0.24);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .search-input-wrap:focus-within,
+html[data-cinema-theme="appletv"][data-theme="light"] .search-pill-box:focus-within {
+  border-color: #007aff;
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.16);
+}
+html[data-cinema-theme="appletv"] .page-shell .btn-primary-pill {
+  border-radius: 999px;
+  font-weight: 700;
+}
+html[data-cinema-theme="appletv"] .page-shell .btn-tonal-pill,
+html[data-cinema-theme="appletv"] .page-shell .chip-btn {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.065);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .page-shell .btn-tonal-pill,
+html[data-cinema-theme="appletv"][data-theme="light"] .page-shell .chip-btn {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(15, 23, 42, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+html[data-cinema-theme="appletv"] .page-shell .chip-btn.is-active {
+  background: var(--accent-primary);
+  color: var(--accent-primary-text);
+  border-color: transparent;
+}
+html[data-cinema-theme="appletv"] .seg-control {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .seg-control {
+  background: rgba(15, 23, 42, 0.055);
+  border-color: rgba(15, 23, 42, 0.08);
+}
+html[data-cinema-theme="appletv"] .seg-slider-bg {
+  border-radius: 999px;
+  background: var(--ap-pill-active-bg);
+  box-shadow: var(--ap-pill-active-shadow);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .seg-slider-bg {
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff;
+}
+html[data-cinema-theme="appletv"] .seg-btn.is-active,
+html[data-cinema-theme="appletv"][data-theme="light"] .seg-btn.is-active {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  color: var(--ap-glass-text);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .seg-btn.is-active {
+  color: #111318;
+}
+html[data-cinema-theme="appletv"] .dl-card,
+html[data-cinema-theme="appletv"] .dl-series-card,
+html[data-cinema-theme="appletv"] .empty-state {
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.095);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 14px 36px rgba(0, 0, 0, 0.26);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .dl-card,
+html[data-cinema-theme="appletv"][data-theme="light"] .dl-series-card,
+html[data-cinema-theme="appletv"][data-theme="light"] .empty-state {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(15, 23, 42, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 10px 28px rgba(15, 23, 42, 0.06);
+}
+
+/* 3. 多源抽屉 / 弹窗 / 命令面板 / 右键菜单 */
+html[data-cinema-theme="appletv"] .cinema-source-drawer {
+  top: 14px;
+  left: 14px;
+  bottom: 14px;
+  border-radius: 24px;
+  background: linear-gradient(155deg, rgba(32, 37, 50, 0.72) 0%, rgba(16, 18, 26, 0.84) 100%);
+  backdrop-filter: blur(42px) saturate(190%);
+  -webkit-backdrop-filter: blur(42px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.20);
+  box-shadow: var(--ap-glass-shadow);
+  transition: transform 280ms cubic-bezier(0.4, 0, 1, 1), opacity 200ms ease, visibility 280ms ease;
+}
+html[data-cinema-theme="appletv"] .cinema-source-drawer.is-open {
+  transition: transform 500ms var(--spring-sheet), opacity 280ms ease, visibility 0ms;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .cinema-source-drawer {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.80) 0%, rgba(244, 246, 252, 0.90) 100%);
+  border-color: rgba(255, 255, 255, 0.92);
+}
+html[data-cinema-theme="appletv"] .cinema-drawer-search {
+  transition: border-color 200ms ease, box-shadow 220ms ease, background-color 180ms ease;
+}
+html[data-cinema-theme="appletv"] .cinema-drawer-search:focus-within {
+  border-color: rgba(10, 132, 255, 0.55);
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.18);
+}
+html[data-cinema-theme="appletv"] .modal-card,
+html[data-cinema-theme="appletv"] .app-dialog,
+html[data-cinema-theme="appletv"] .app-dialog-card,
+html[data-cinema-theme="appletv"] .cmdk-box,
+html[data-cinema-theme="appletv"] .toast-item {
+  border-radius: 24px;
+  background: linear-gradient(155deg, rgba(28, 32, 42, 0.62) 0%, rgba(16, 18, 24, 0.76) 100%);
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  border: none;
+  box-shadow: var(--ap-glass-shadow);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .modal-card,
+html[data-cinema-theme="appletv"][data-theme="light"] .app-dialog,
+html[data-cinema-theme="appletv"][data-theme="light"] .app-dialog-card,
+html[data-cinema-theme="appletv"][data-theme="light"] .cmdk-box,
+html[data-cinema-theme="appletv"][data-theme="light"] .toast-item {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.72) 0%, rgba(242, 244, 248, 0.84) 100%);
+}
+html[data-cinema-theme="appletv"] .pc-ctx-menu {
+  border-radius: 16px;
+  background: rgba(22, 24, 32, 0.86);
+  backdrop-filter: blur(36px) saturate(180%);
+  -webkit-backdrop-filter: blur(36px) saturate(180%);
+  border: 1px solid var(--ap-glass-border);
+  box-shadow: var(--ap-glass-shadow);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .pc-ctx-menu {
+  background: rgba(255, 255, 255, 0.92);
+}
+
+/* 4. 设置页全量表单与子面板 */
+html[data-cinema-theme="appletv"] .settings-nav-search {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .settings-nav-search {
+  background: rgba(15, 23, 42, 0.045);
+  border-color: rgba(15, 23, 42, 0.08);
+}
+html[data-cinema-theme="appletv"] .set-select,
+html[data-cinema-theme="appletv"] .cs-trigger,
+html[data-cinema-theme="appletv"] .set-input,
+html[data-cinema-theme="appletv"] .set-textarea {
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: var(--text-primary);
+}
+html[data-cinema-theme="appletv"] .set-textarea {
+  border-radius: 14px;
+  padding: 10px 14px;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .set-select,
+html[data-cinema-theme="appletv"][data-theme="light"] .cs-trigger,
+html[data-cinema-theme="appletv"][data-theme="light"] .set-input,
+html[data-cinema-theme="appletv"][data-theme="light"] .set-textarea {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #111318;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.03), 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .set-textarea:focus,
+html[data-cinema-theme="appletv"][data-theme="light"] .set-input:focus {
+  border-color: #007aff;
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.16);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .cs-trigger.is-open {
+  border-color: #007aff;
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.16);
+}
+html[data-cinema-theme="appletv"] .cs-popover {
+  border-radius: 18px;
+  padding: 6px;
+  background: linear-gradient(155deg, rgba(32, 36, 48, 0.68) 0%, rgba(18, 20, 28, 0.82) 100%);
+  border: none;
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  box-shadow: var(--ap-glass-shadow);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .cs-popover {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.76) 0%, rgba(244, 246, 250, 0.88) 100%);
+}
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema .btn-tonal-pill {
+  background: var(--ap-glass-bg) !important;
+  backdrop-filter: var(--ap-glass-blur);
+  -webkit-backdrop-filter: var(--ap-glass-blur);
+  border: none !important;
+  box-shadow: var(--ap-glass-shadow) !important;
+  color: var(--ap-glass-text) !important;
+}
+html[data-cinema-theme="appletv"] .cs-option {
+  border-radius: 10px;
+}
+html[data-cinema-theme="appletv"] .cs-option.is-selected {
+  color: #0a84ff;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .cs-option.is-selected,
+html[data-cinema-theme="appletv"][data-theme="light"] .cs-option.is-selected .cs-check {
+  color: #007aff;
+}
+html[data-cinema-theme="appletv"] .theme-preview-card {
+  border-radius: 18px;
+  transition: transform 380ms var(--spring-snappy), border-color 180ms ease, box-shadow 220ms ease;
+}
+html[data-cinema-theme="appletv"] .theme-preview-card:hover {
+  transform: translateY(-2px);
+}
+html[data-cinema-theme="appletv"] .set-pane-inner .btn-tonal-pill,
+html[data-cinema-theme="appletv"] .set-pane-inner .chip-btn {
+  border-radius: 999px;
+}
+
+/* 5. 播放器弹出菜单 & 液态玻璃悬停流动 */
+@keyframes mhtPlayerDrawerIn {
+  from { opacity: 0; transform: translate3d(42px, 0, 0) scale(0.96); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+html[data-cinema-theme="appletv"] .player-drawer.is-floating {
+  border-radius: 24px 0 0 24px;
+  background: linear-gradient(155deg, rgba(36, 42, 58, 0.74) 0%, rgba(16, 20, 30, 0.88) 100%);
+  backdrop-filter: blur(40px) saturate(195%);
+  -webkit-backdrop-filter: blur(40px) saturate(195%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-right: none;
+  box-shadow: var(--ap-glass-shadow);
+  animation: mhtPlayerDrawerIn 440ms var(--spring-sheet) both;
+}
+html[data-cinema-theme="appletv"] .pl-popover-menu,
+html[data-cinema-theme="appletv"] .pl-more-dropdown {
+  border-radius: 18px;
+  background: linear-gradient(155deg, rgba(36, 42, 56, 0.74) 0%, rgba(16, 18, 26, 0.88) 100%);
+  backdrop-filter: blur(36px) saturate(190%);
+  -webkit-backdrop-filter: blur(36px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36), 0 20px 48px rgba(0, 0, 0, 0.56);
+}
+html[data-cinema-theme="appletv"] .pl-popover-item,
+html[data-cinema-theme="appletv"] .pl-drawer-tab,
+html[data-cinema-theme="appletv"] .detail-more-menu button,
+html[data-cinema-theme="appletv"] .pc-ctx-menu button {
+  transition: transform 240ms var(--spring-snappy), background-color 160ms ease, color 160ms ease;
+}
+html[data-cinema-theme="appletv"] .pl-popover-item:hover,
+html[data-cinema-theme="appletv"] .detail-more-menu button:hover,
+html[data-cinema-theme="appletv"] .pc-ctx-menu button:hover {
+  transform: translateX(3px);
+}
+html[data-cinema-theme="appletv"] .pl-popover-item:active,
+html[data-cinema-theme="appletv"] .pl-drawer-tab:active {
+  transform: scale(0.96);
+}
+html[data-cinema-theme="appletv"] [data-lg],
+html[data-cinema-theme="appletv"] .cinema-btn-glass {
+  transition: transform 320ms var(--spring-bouncy), box-shadow 220ms ease, background-color 180ms ease;
+}
+html[data-cinema-theme="appletv"] .cinema-btn-glass:hover,
+html[data-cinema-theme="appletv"] .cinema-source-pill:hover,
+html[data-cinema-theme="appletv"] .glass-icon-btn:hover {
+  transform: translateY(-1px) scale(1.04);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 10px 26px rgba(0, 0, 0, 0.30);
+}
+
+/* ==========================================================================
+   6. Apple TV+ 非首页全站彻底 iOS 26 / macOS Sequoia 化
+   ========================================================================== */
+
+/* 微妙天顶氛围光晕：消除死黑网页底 */
+html[data-cinema-theme="appletv"][data-theme="dark"] #ambient-bg {
+  background:
+    radial-gradient(ellipse 75% 320px at 50% -40px, rgba(38, 86, 168, 0.16), transparent 72%),
+    radial-gradient(ellipse 55% 260px at 85% 95%, rgba(10, 132, 255, 0.06), transparent 70%);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] #ambient-bg {
+  background:
+    radial-gradient(ellipse 75% 320px at 50% -40px, rgba(0, 122, 255, 0.08), transparent 72%);
+}
+
+/* macOS Sequoia 设置页：磨砂侧栏 + 6 色苹果图标底座 + 紧凑内联控件 */
+html[data-cinema-theme="appletv"] .settings-nav {
+  background: rgba(255, 255, 255, 0.028);
+  backdrop-filter: blur(28px);
+  -webkit-backdrop-filter: blur(28px);
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .settings-nav {
+  background: rgba(255, 255, 255, 0.56);
+  border-right-color: rgba(15, 23, 42, 0.07);
+}
+html[data-cinema-theme="appletv"] .settings-nav-item .row-icon-box {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+html[data-cinema-theme="appletv"] [data-set-nav="appearance"] .row-icon-box {
+  background: linear-gradient(135deg, #0a84ff, #5ac8fa) !important;
+  color: #ffffff !important;
+}
+html[data-cinema-theme="appletv"] [data-set-nav="playback"] .row-icon-box {
+  background: linear-gradient(135deg, #ff375f, #ff6482) !important;
+  color: #ffffff !important;
+}
+html[data-cinema-theme="appletv"] [data-set-nav="enhance"] .row-icon-box {
+  background: linear-gradient(135deg, #ff9f0a, #ffcc00) !important;
+  color: #ffffff !important;
+}
+html[data-cinema-theme="appletv"] [data-set-nav="danmaku"] .row-icon-box {
+  background: linear-gradient(135deg, #5e5ce6, #bf5af2) !important;
+  color: #ffffff !important;
+}
+html[data-cinema-theme="appletv"] [data-set-nav="sources"] .row-icon-box {
+  background: linear-gradient(135deg, #30d158, #34c759) !important;
+  color: #ffffff !important;
+}
+html[data-cinema-theme="appletv"] [data-set-nav="data"] .row-icon-box {
+  background: linear-gradient(135deg, #64748b, #94a3b8) !important;
+  color: #ffffff !important;
+}
+html[data-cinema-theme="appletv"] .settings-nav-item.is-active {
+  background: var(--accent-primary);
+  color: #ffffff;
+  box-shadow: 0 4px 14px var(--accent-shadow);
+}
+html[data-cinema-theme="appletv"] .set-row + .set-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .set-row + .set-row {
+  border-top-color: rgba(15, 23, 42, 0.065);
+}
+html[data-cinema-theme="appletv"] .set-select,
+html[data-cinema-theme="appletv"] .set-input {
+  height: 34px;
+  border-radius: 9px;
+  font-size: 13px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .set-select,
+html[data-cinema-theme="appletv"][data-theme="light"] .set-input {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+html[data-cinema-theme="appletv"] .set-pane-inner .btn-primary-pill {
+  height: 34px;
+  padding: 0 16px;
+  font-size: 13px;
+  border-radius: 999px;
+}
+
+/* 搜索与收藏页：无边框呼吸感空状态 + Spotlight 搜索栏 + Apple Blue 选中态 */
+html[data-cinema-theme="appletv"] .empty-state {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 64px 24px;
+}
+html[data-cinema-theme="appletv"] .empty-icon-box {
+  width: 58px;
+  height: 58px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .empty-icon-box {
+  background: rgba(255, 255, 255, 0.85);
+  border-color: rgba(15, 23, 42, 0.08);
+}
+html[data-cinema-theme="appletv"] .page-shell .btn-primary-pill {
+  background: var(--accent-primary);
+  color: #ffffff;
+  box-shadow: 0 6px 18px var(--accent-shadow);
+}
+
+/* 通光磨砂 iPadOS 侧边抽屉内嵌分组 */
+html[data-cinema-theme="appletv"] .pc-sb-folder {
+  background: rgba(255, 255, 255, 0.042);
+  border-radius: 14px;
+  padding: 3px;
+  margin-bottom: 6px;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .pc-sb-folder {
+  background: rgba(15, 23, 42, 0.04);
+}
+html[data-cinema-theme="appletv"] .pc-sb-item,
+html[data-cinema-theme="appletv"] .pc-sb-folder-head {
+  border-radius: 11px;
+  transition: transform 280ms var(--spring-snappy), background-color 180ms ease, color 160ms ease, box-shadow 200ms ease;
+}
+html[data-cinema-theme="appletv"] .pc-sb-item:hover:not(.is-active),
+html[data-cinema-theme="appletv"] .pc-sb-folder-head:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .pc-sb-item:hover:not(.is-active),
+html[data-cinema-theme="appletv"][data-theme="light"] .pc-sb-folder-head:hover {
+  background: rgba(15, 23, 42, 0.06);
+}
+html[data-cinema-theme="appletv"] .pc-sb-item.is-active {
+  background: var(--accent-primary);
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: 0 4px 12px var(--accent-shadow);
+}
+
+/* ==========================================================================
+   7. 全站物理弹簧动画 + 浅色精致化收尾
+   ========================================================================== */
+@keyframes apPaneIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes apSheetIn {
+  from { opacity: 0; transform: translateY(16px) scale(0.95); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes apPopoverIn {
+  from { opacity: 0; transform: translateY(-6px) scale(0.94); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+html[data-cinema-theme="appletv"] #settings-pane-inner.is-pane-entering {
+  animation: apPaneIn 340ms var(--spring-sheet) both;
+}
+html[data-cinema-theme="appletv"] .modal-card,
+html[data-cinema-theme="appletv"] .app-dialog,
+html[data-cinema-theme="appletv"] .cmdk-box {
+  animation: apSheetIn 420ms var(--spring-sheet) both;
+}
+html[data-cinema-theme="appletv"] .detail-more-menu.is-open,
+html[data-cinema-theme="appletv"] .pc-ctx-menu,
+html[data-cinema-theme="appletv"] .pl-popover-menu.is-open,
+html[data-cinema-theme="appletv"] .pl-more-dropdown.is-open {
+  animation: apPopoverIn 300ms var(--spring-bouncy) both;
+}
+html[data-cinema-theme="appletv"] .poster-card,
+html[data-cinema-theme="appletv"] .cw-card {
+  transition: transform 460ms var(--spring-bouncy);
+}
+html[data-cinema-theme="appletv"] .poster-card:hover,
+html[data-cinema-theme="appletv"] .cw-card:hover {
+  transform: translateY(-5px) scale(1.025);
+}
+
+html[data-cinema-theme="appletv"] .detail-meta-pill,
+html[data-cinema-theme="appletv"] .rating-pill,
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema .pill-tag {
+  border-radius: 999px;
+  padding: 3px 11px;
+}
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema .pill-tag:not(.pill-tag-gold) {
+  background: rgba(255, 255, 255, 0.16) !important;
+  border: 1px solid rgba(255, 255, 255, 0.24) !important;
+  color: #ffffff !important;
+  backdrop-filter: blur(12px);
+}
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema .pill-tag-gold {
+  background: rgba(245, 184, 65, 0.22) !important;
+  border: 1px solid rgba(245, 184, 65, 0.42) !important;
+  color: #ffd670 !important;
+}
+html[data-cinema-theme="appletv"] .detail-hero-actions .btn-primary-pill {
+  background: #ffffff !important;
+  color: #090a0d !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+html[data-cinema-theme="appletv"] .detail-hero-actions .btn-primary-pill:hover {
+  transform: scale(1.04);
+}
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema .detail-hero-tagline,
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema .detail-hero-sub,
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema .detail-hero-meta {
+  color: rgba(255, 255, 255, 0.80) !important;
+}
+html[data-cinema-theme="appletv"] .detail-hero-banner.is-fullbleed-cinema .detail-meta-pill {
+  background: rgba(255, 255, 255, 0.16) !important;
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  color: #ffffff !important;
+  backdrop-filter: blur(12px);
+}
+html[data-cinema-theme="appletv"] .detail-scroll-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  background: var(--ap-glass-bg);
+  border: 1px solid var(--ap-glass-border);
+  color: var(--ap-glass-text);
+  transition: transform 380ms var(--spring-bouncy), background-color 180ms ease;
+}
+html[data-cinema-theme="appletv"] .detail-scroll-btn:hover {
+  background: var(--ap-glass-hover);
+  transform: scale(1.08);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .detail-hero-banner.is-fullbleed-cinema {
+  margin: 0;
+  min-height: clamp(440px, 62vh, 600px);
+  padding-top: 108px;
+  padding-bottom: 38px;
+  border-radius: 0;
+  box-shadow: none;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .detail-hero-banner.is-fullbleed-cinema .detail-hero-tagline,
+html[data-cinema-theme="appletv"][data-theme="light"] .detail-hero-banner.is-fullbleed-cinema .detail-hero-sub,
+html[data-cinema-theme="appletv"][data-theme="light"] .detail-hero-banner.is-fullbleed-cinema .detail-hero-meta {
+  color: rgba(255, 255, 255, 0.90) !important;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.58);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .detail-hero-banner.is-fullbleed-cinema .pill-tag:not(.pill-tag-gold) {
+  background: rgba(255, 255, 255, 0.74) !important;
+  border-color: rgba(15, 23, 42, 0.08) !important;
+  color: #111318 !important;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .detail-hero-actions .btn-primary-pill {
+  background: #111318 !important;
+  color: #ffffff !important;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .theme-preview-card {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.08);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .theme-preview-card.is-active {
+  border-color: #007aff;
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.18), 0 8px 22px rgba(0, 122, 255, 0.10);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .set-card,
+html[data-cinema-theme="appletv"][data-theme="light"] .detail-card {
+  background: #ffffff;
+  border-color: rgba(0, 0, 0, 0.06);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 10px 26px rgba(0, 0, 0, 0.045);
+}
+
+/* ==========================================================================
+   8. Apple WWDC25 液态果冻 Q 弹形变 + 全站统一动效收口（无闪光扫光）
+   ========================================================================== */
+@keyframes mhtLiquidGelHover {
+  0%   { transform: scale3d(1, 1, 1) translateY(0); }
+  36%  { transform: scale3d(1.036, 0.974, 1) translateY(-1px); }
+  70%  { transform: scale3d(1.01, 1.016, 1) translateY(-0.5px); }
+  100% { transform: scale3d(1.018, 1.018, 1) translateY(-0.5px); }
+}
+@keyframes mhtLiquidGelHoverSubtle {
+  0%   { transform: scale3d(1, 1, 1); }
+  36%  { transform: scale3d(1.014, 0.990, 1); }
+  70%  { transform: scale3d(1.004, 1.007, 1); }
+  100% { transform: scale3d(1.008, 1.008, 1); }
+}
+
+html[data-cinema-theme="appletv"] .cinema-btn-glass,
+html[data-cinema-theme="appletv"] .cinema-btn-play,
+html[data-cinema-theme="appletv"] .cinema-brand-btn,
+html[data-cinema-theme="appletv"] .cinema-nav-tab,
+html[data-cinema-theme="appletv"] .win-btn,
+html[data-cinema-theme="appletv"] .btn-primary-pill,
+html[data-cinema-theme="appletv"] .btn-tonal-pill,
+html[data-cinema-theme="appletv"] .glass-icon-btn,
+html[data-cinema-theme="appletv"] .circle-icon-btn,
+html[data-cinema-theme="appletv"] .chip-btn,
+html[data-cinema-theme="appletv"] .episode-chip,
+html[data-cinema-theme="appletv"] .ep-range-pill,
+html[data-cinema-theme="appletv"] .pl-pill-btn,
+html[data-cinema-theme="appletv"] .pl-icon-btn,
+html[data-cinema-theme="appletv"] .pl-lock-btn,
+html[data-cinema-theme="appletv"] .pl-edge-handle,
+html[data-cinema-theme="appletv"] .pl-drawer-close-btn,
+html[data-cinema-theme="appletv"] .cinema-source-pill,
+html[data-cinema-theme="appletv"] .cinema-space-pill,
+html[data-cinema-theme="appletv"] .detail-scroll-btn,
+html[data-cinema-theme="appletv"] .web-handoff-btn,
+html[data-cinema-theme="appletv"] .theme-preview-card,
+html[data-cinema-theme="appletv"] .cs-trigger {
+  position: relative;
+  transition:
+    transform 360ms cubic-bezier(0.175, 0.885, 0.32, 1.275),
+    background-color 220ms ease,
+    border-color 220ms ease,
+    box-shadow 260ms ease;
+  will-change: transform;
+}
+html[data-cinema-theme="appletv"] .cinema-btn-glass,
+html[data-cinema-theme="appletv"] .cinema-brand-btn,
+html[data-cinema-theme="appletv"] .btn-tonal-pill,
+html[data-cinema-theme="appletv"] .glass-icon-btn:not(#cn-settings-btn),
+html[data-cinema-theme="appletv"] .circle-icon-btn,
+html[data-cinema-theme="appletv"] .chip-btn,
+html[data-cinema-theme="appletv"] .episode-chip,
+html[data-cinema-theme="appletv"] .ep-range-pill,
+html[data-cinema-theme="appletv"] .pl-pill-btn,
+html[data-cinema-theme="appletv"] .pl-icon-btn,
+html[data-cinema-theme="appletv"] .pl-lock-btn,
+html[data-cinema-theme="appletv"] .cinema-source-pill,
+html[data-cinema-theme="appletv"] .theme-preview-card {
+  overflow: hidden;
+}
+html[data-cinema-theme="appletv"] .cinema-btn-glass::before,
+html[data-cinema-theme="appletv"] .btn-tonal-pill::before,
+html[data-cinema-theme="appletv"] .glass-icon-btn::before,
+html[data-cinema-theme="appletv"] .circle-icon-btn::before,
+html[data-cinema-theme="appletv"] .pl-pill-btn::before,
+html[data-cinema-theme="appletv"] .pl-icon-btn::before,
+html[data-cinema-theme="appletv"] .pl-lock-btn::before,
+html[data-cinema-theme="appletv"] .cinema-source-pill::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.36) 0%,
+    rgba(255, 255, 255, 0.05) 44%,
+    transparent 100%
+  );
+  opacity: 0.72;
+  transition: opacity 220ms ease;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .cinema-btn-glass::before,
+html[data-cinema-theme="appletv"][data-theme="light"] .btn-tonal-pill::before,
+html[data-cinema-theme="appletv"][data-theme="light"] .glass-icon-btn::before,
+html[data-cinema-theme="appletv"][data-theme="light"] .circle-icon-btn::before,
+html[data-cinema-theme="appletv"][data-theme="light"] .cinema-source-pill::before {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.82) 0%,
+    rgba(255, 255, 255, 0.14) 48%,
+    transparent 100%
+  );
+}
+/* 标准 Q 弹悬停（按钮 / 胶囊 / 导航单项 / 窗口按钮 / 主题卡） */
+html[data-cinema-theme="appletv"] .cinema-btn-glass:hover,
+html[data-cinema-theme="appletv"] .cinema-brand-btn:hover,
+html[data-cinema-theme="appletv"] .cinema-nav-tab:hover,
+html[data-cinema-theme="appletv"] .win-btn:hover,
+html[data-cinema-theme="appletv"] .btn-tonal-pill:hover,
+html[data-cinema-theme="appletv"] .glass-icon-btn:hover,
+html[data-cinema-theme="appletv"] .circle-icon-btn:hover,
+html[data-cinema-theme="appletv"] .chip-btn:hover,
+html[data-cinema-theme="appletv"] .episode-chip:hover,
+html[data-cinema-theme="appletv"] .ep-range-pill:hover,
+html[data-cinema-theme="appletv"] .pl-pill-btn:hover,
+html[data-cinema-theme="appletv"] .pl-icon-btn:hover,
+html[data-cinema-theme="appletv"] .pl-lock-btn:hover,
+html[data-cinema-theme="appletv"] .pl-edge-handle:hover,
+html[data-cinema-theme="appletv"] .pl-drawer-close-btn:hover,
+html[data-cinema-theme="appletv"] .cinema-source-pill:hover,
+html[data-cinema-theme="appletv"] .cinema-space-pill:hover,
+html[data-cinema-theme="appletv"] .detail-scroll-btn:hover {
+  animation: mhtLiquidGelHover 460ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+html[data-cinema-theme="appletv"] .cinema-btn-glass:hover,
+html[data-cinema-theme="appletv"] .cinema-brand-btn:hover,
+html[data-cinema-theme="appletv"] .btn-tonal-pill:hover,
+html[data-cinema-theme="appletv"] .glass-icon-btn:hover,
+html[data-cinema-theme="appletv"] .circle-icon-btn:hover,
+html[data-cinema-theme="appletv"] .chip-btn:hover,
+html[data-cinema-theme="appletv"] .episode-chip:hover,
+html[data-cinema-theme="appletv"] .ep-range-pill:hover,
+html[data-cinema-theme="appletv"] .pl-pill-btn:hover,
+html[data-cinema-theme="appletv"] .pl-icon-btn:hover,
+html[data-cinema-theme="appletv"] .pl-lock-btn:hover,
+html[data-cinema-theme="appletv"] .cinema-source-pill:hover {
+  border-color: rgba(255, 255, 255, 0.50);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.76),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.22),
+    0 4px 12px rgba(0, 0, 0, 0.26),
+    0 16px 36px rgba(0, 0, 0, 0.36);
+}
+html[data-cinema-theme="appletv"] .btn-primary-pill:hover,
+html[data-cinema-theme="appletv"] .cinema-btn-play:hover,
+html[data-cinema-theme="appletv"] .web-handoff-btn:hover {
+  animation: mhtLiquidGelHover 460ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  box-shadow: 0 10px 26px var(--accent-shadow, rgba(10, 132, 255, 0.42));
+}
+/* 柔和 Q 弹悬停（大胶囊导航 / 窗口三键底座 / 下拉触发器 / 侧栏项 / 开关 / 分段按钮 / 主题卡 / 宽行按钮） */
+html[data-cinema-theme="appletv"] .cinema-apple-pill:hover,
+html[data-cinema-theme="appletv"] .win-controls:hover,
+html[data-cinema-theme="appletv"] .cs-trigger:hover,
+html[data-cinema-theme="appletv"] .pc-sb-item:hover,
+html[data-cinema-theme="appletv"] .pc-sb-folder-head:hover,
+html[data-cinema-theme="appletv"] .m3-switch:hover,
+html[data-cinema-theme="appletv"] .seg-btn:hover,
+html[data-cinema-theme="appletv"] .settings-nav-item:hover,
+html[data-cinema-theme="appletv"] .theme-preview-card:hover,
+html[data-cinema-theme="appletv"] [data-sp-node]:hover,
+html[data-cinema-theme="appletv"] [data-sp-grp-toggle]:hover,
+html[data-cinema-theme="appletv"] [data-wc-open-idx]:hover {
+  animation: mhtLiquidGelHoverSubtle 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+
+/* 全站通用按钮 Q 弹兜底（确保 .set-subtab、弹窗按钮、列表内操作按钮等全部具备一致 Q 弹反馈） */
+html[data-cinema-theme="appletv"] button:not(:disabled):not(.poster-card):not(.cw-card):not(.apple-wide-card):not(.theme-preview-card):not(.hero-nav-arrow):not(.hero-dot):not(.m3-switch):not(.cs-option):not(.pl-popover-item):not(.cmdk-item):not(.pc-sb-item):not(.pc-sb-folder-head):not(.settings-nav-item):not(.seg-btn):not(.cinema-nav-tab) {
+  transition: transform 360ms cubic-bezier(0.175, 0.885, 0.32, 1.275), background-color 200ms ease, border-color 200ms ease, box-shadow 240ms ease, color 180ms ease;
+  will-change: transform;
+}
+html[data-cinema-theme="appletv"] button:not(:disabled):not(.poster-card):not(.cw-card):not(.apple-wide-card):not(.theme-preview-card):not(.hero-nav-arrow):not(.hero-dot):not(.m3-switch):not(.cs-option):not(.pl-popover-item):not(.cmdk-item):not(.pc-sb-item):not(.pc-sb-folder-head):not(.settings-nav-item):not(.seg-btn):not(.cinema-nav-tab):hover {
+  animation: mhtLiquidGelHover 460ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+html[data-cinema-theme="appletv"] button:not(:disabled):not(.poster-card):not(.cw-card):not(.apple-wide-card):not(.theme-preview-card):not(.hero-nav-arrow):not(.hero-dot):not(.m3-switch):not(.cs-option):not(.pl-popover-item):not(.cmdk-item):not(.pc-sb-item):not(.pc-sb-folder-head):not(.settings-nav-item):not(.seg-btn):not(.cinema-nav-tab):active,
+html[data-cinema-theme="appletv"] .m3-switch:active,
+html[data-cinema-theme="appletv"] .seg-btn:active,
+html[data-cinema-theme="appletv"] .settings-nav-item:active,
+html[data-cinema-theme="appletv"] .theme-preview-card:active {
+  transform: scale3d(0.94, 1.04, 1) translateY(0.5px) !important;
+  animation: none !important;
+  transition-duration: 90ms !important;
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .cinema-btn-glass:hover,
+html[data-cinema-theme="appletv"][data-theme="light"] .cinema-brand-btn:hover,
+html[data-cinema-theme="appletv"][data-theme="light"] .btn-tonal-pill:hover,
+html[data-cinema-theme="appletv"][data-theme="light"] .glass-icon-btn:hover,
+html[data-cinema-theme="appletv"][data-theme="light"] .circle-icon-btn:hover,
+html[data-cinema-theme="appletv"][data-theme="light"] .chip-btn:hover,
+html[data-cinema-theme="appletv"][data-theme="light"] .episode-chip:hover,
+html[data-cinema-theme="appletv"][data-theme="light"] .ep-range-pill:hover,
+html[data-cinema-theme="appletv"][data-theme="light"] .cinema-source-pill:hover {
+  border-color: rgba(0, 122, 255, 0.34);
+  box-shadow:
+    inset 0 1.5px 0 #ffffff,
+    inset 0 -1px 0 rgba(15, 23, 42, 0.08),
+    0 12px 28px rgba(15, 23, 42, 0.14);
+}
+html[data-cinema-theme="appletv"] .cinema-btn-glass:hover::before,
+html[data-cinema-theme="appletv"] .btn-tonal-pill:hover::before,
+html[data-cinema-theme="appletv"] .glass-icon-btn:hover::before,
+html[data-cinema-theme="appletv"] .circle-icon-btn:hover::before,
+html[data-cinema-theme="appletv"] .pl-pill-btn:hover::before,
+html[data-cinema-theme="appletv"] .pl-icon-btn:hover::before,
+html[data-cinema-theme="appletv"] .pl-lock-btn:hover::before,
+html[data-cinema-theme="appletv"] .cinema-source-pill:hover::before {
+  opacity: 1;
+}
+html[data-cinema-theme="appletv"] .cinema-btn-glass:active,
+html[data-cinema-theme="appletv"] .cinema-btn-play:active,
+html[data-cinema-theme="appletv"] .cinema-brand-btn:active,
+html[data-cinema-theme="appletv"] .cinema-nav-tab:active,
+html[data-cinema-theme="appletv"] .win-btn:active,
+html[data-cinema-theme="appletv"] .btn-primary-pill:active,
+html[data-cinema-theme="appletv"] .btn-tonal-pill:active,
+html[data-cinema-theme="appletv"] .glass-icon-btn:active,
+html[data-cinema-theme="appletv"] .circle-icon-btn:active,
+html[data-cinema-theme="appletv"] .chip-btn:active,
+html[data-cinema-theme="appletv"] .episode-chip:active,
+html[data-cinema-theme="appletv"] .ep-range-pill:active,
+html[data-cinema-theme="appletv"] .pl-pill-btn:active,
+html[data-cinema-theme="appletv"] .pl-icon-btn:active,
+html[data-cinema-theme="appletv"] .pl-lock-btn:active,
+html[data-cinema-theme="appletv"] .pl-edge-handle:active,
+html[data-cinema-theme="appletv"] .pl-drawer-close-btn:active,
+html[data-cinema-theme="appletv"] .cinema-source-pill:active,
+html[data-cinema-theme="appletv"] .cinema-space-pill:active,
+html[data-cinema-theme="appletv"] .detail-scroll-btn:active,
+html[data-cinema-theme="appletv"] .web-handoff-btn:active,
+html[data-cinema-theme="appletv"] .cs-trigger:active,
+html[data-cinema-theme="appletv"] .pc-sb-item:active {
+  transform: scale3d(0.95, 1.035, 1) translateY(0.5px) !important;
+  animation: none !important;
+  transition-duration: 90ms !important;
+}
+
+/* 全站弹窗、菜单与设置侧栏饱满玻璃拉齐 */
+html[data-cinema-theme="appletv"] .modal-card,
+html[data-cinema-theme="appletv"] .app-dialog,
+html[data-cinema-theme="appletv"] .cmdk-box,
+html[data-cinema-theme="appletv"] .pc-ctx-menu,
+html[data-cinema-theme="appletv"] .detail-more-menu {
+  border-radius: 22px;
+  background: linear-gradient(145deg, rgba(38, 44, 60, 0.72) 0%, rgba(18, 20, 28, 0.86) 100%);
+  backdrop-filter: blur(36px) saturate(190%);
+  -webkit-backdrop-filter: blur(36px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: var(--ap-glass-shadow);
+}
+html[data-cinema-theme="appletv"][data-theme="light"] .modal-card,
+html[data-cinema-theme="appletv"][data-theme="light"] .app-dialog,
+html[data-cinema-theme="appletv"][data-theme="light"] .cmdk-box,
+html[data-cinema-theme="appletv"][data-theme="light"] .pc-ctx-menu,
+html[data-cinema-theme="appletv"][data-theme="light"] .detail-more-menu {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.86) 0%, rgba(242, 245, 252, 0.94) 100%);
+  border-color: rgba(255, 255, 255, 0.95);
+}
+html[data-cinema-theme="appletv"] .settings-nav-item {
+  transition: transform 280ms var(--spring-snappy), background-color 180ms ease, color 180ms ease;
+}
+html[data-cinema-theme="appletv"] .settings-nav-item:hover:not(.is-active) {
+  transform: translateX(3px);
+}
+
+/* Apple TV+ 海报卡片 3D 视差倾斜容器 */
+html[data-cinema-theme="appletv"] .poster-card,
+html[data-cinema-theme="appletv"] .cw-card {
+  transform-style: preserve-3d;
+  will-change: transform;
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 320ms ease;
+}
+html[data-cinema-theme="appletv"] .poster-card.is-tilting,
+html[data-cinema-theme="appletv"] .cw-card.is-tilting {
+  transition: transform 90ms ease-out, box-shadow 140ms ease-out;
+}
+html[data-cinema-theme="appletv"] .pl-lock-btn {
+  background: var(--ap-glass-bg);
+  backdrop-filter: var(--ap-glass-blur);
+  -webkit-backdrop-filter: var(--ap-glass-blur);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: var(--ap-glass-shadow);
+}
+html[data-cinema-theme="appletv"] .pl-ep-item {
+  border-radius: 11px;
+  transition: transform 220ms var(--spring-snappy), background-color 160ms ease;
+}
+html[data-cinema-theme="appletv"] .pl-ep-item:hover {
+  transform: translateX(3px);
+}
+html[data-cinema-theme="appletv"] .page-shell .btn-tonal-pill,
+html[data-cinema-theme="appletv"] .page-shell .circle-icon-btn,
+html[data-cinema-theme="appletv"] .web-browser-bar {
+  background: var(--ap-glass-bg);
+  backdrop-filter: var(--ap-glass-blur);
+  -webkit-backdrop-filter: var(--ap-glass-blur);
+  border: 1px solid var(--ap-glass-border);
+  box-shadow: var(--ap-glass-shadow);
+}
+
+/* 流畅模式 (data-ui-style="pure")：同步彻底关闭全部 Q 弹、果冻形变、图标动画与 3D 视差动效 */
+html[data-cinema-theme="appletv"][data-ui-style="pure"] button,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] button *,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cinema-apple-pill,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .win-controls,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cs-trigger,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .pc-sb-item,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .pc-sb-folder-head,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .m3-switch,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .seg-btn,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .settings-nav-item,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .theme-preview-card {
+  will-change: auto !important;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease !important;
+}
+html[data-cinema-theme="appletv"][data-ui-style="pure"] button:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] button:hover *,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cinema-apple-pill:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .win-controls:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cs-trigger:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .pc-sb-item:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .pc-sb-folder-head:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .m3-switch:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .seg-btn:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .settings-nav-item:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .theme-preview-card:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] [data-sp-node]:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] [data-sp-grp-toggle]:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] [data-wc-open-idx]:hover {
+  animation: none !important;
+  transform: none !important;
+}
+html[data-cinema-theme="appletv"][data-ui-style="pure"] button:active,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .m3-switch:active,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .seg-btn:active,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .settings-nav-item:active,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .theme-preview-card:active {
+  animation: none !important;
+  transform: scale(0.98) !important;
+}
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .poster-card,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cw-card,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .apple-wide-card {
+  transform-style: flat !important;
+  will-change: auto !important;
+  transition: opacity 140ms ease, border-color 140ms ease !important;
+}
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .poster-card:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cw-card:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .apple-wide-card:hover {
+  transform: none !important;
+}
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cinema-btn-glass::before,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .btn-tonal-pill::before,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .glass-icon-btn::before,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .circle-icon-btn::before,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .pl-pill-btn::before,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .pl-icon-btn::before,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .pl-lock-btn::before,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cinema-source-pill::before {
+  display: none !important;
+}
+html[data-cinema-theme="appletv"][data-theme="dark"][data-ui-style="pure"] .cinema-nav-tab:not(.is-active):hover {
+  background: rgba(255, 255, 255, 0.10) !important;
+  color: #ffffff !important;
+}
+html[data-cinema-theme="appletv"][data-theme="light"][data-ui-style="pure"] .cinema-nav-tab:not(.is-active):hover {
+  background: rgba(15, 23, 42, 0.08) !important;
+  color: #111318 !important;
+}
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cinema-brand-btn,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cinema-apple-pill,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cinema-source-pill,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .glass-icon-btn,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cinema-btn-glass,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .win-controls {
+  border: 1px solid var(--ap-glass-border) !important;
+}
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cinema-brand-btn:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cinema-apple-pill:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cinema-source-pill:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .glass-icon-btn:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .cinema-btn-glass:hover,
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .win-controls:hover {
+  background: var(--ap-glass-hover) !important;
+  color: var(--ap-glass-text) !important;
+  border-color: var(--ap-glass-border) !important;
+  box-shadow: var(--ap-glass-shadow) !important;
+}
+html[data-cinema-theme="appletv"][data-theme="light"][data-ui-style="pure"] .win-btn:not(.win-btn-close):hover {
+  background: rgba(15, 23, 42, 0.08) !important;
+  color: #111318 !important;
+}
+html[data-cinema-theme="appletv"][data-ui-style="pure"] .win-btn-close:hover {
+  background: var(--ap-close-hover) !important;
+  color: #ffffff !important;
+}

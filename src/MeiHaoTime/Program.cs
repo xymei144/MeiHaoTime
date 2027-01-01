@@ -1,15 +1,95 @@
+using System.IO.Pipes;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace MeiHaoTime;
 
 internal static class Program
 {
+    private const string SingleInstanceMutexName = @"Local\MeiHaoTime_SingleInstance_v1";
+    private const string WakeupPipeName = "MeiHaoTime_Wakeup_Pipe_v1";
+
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
-        RepairNestedWwwroot();
-        ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm());
+        bool allowMulti = args.Any(a => string.Equals(a, "--allow-multi", StringComparison.OrdinalIgnoreCase));
+        Mutex? instanceMutex = null;
+        if (!allowMulti)
+        {
+            instanceMutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);
+            if (!createdNew)
+            {
+                instanceMutex.Dispose();
+                TryWakeExistingInstance();
+                return;
+            }
+        }
+
+        try
+        {
+            RepairNestedWwwroot();
+            ApplicationConfiguration.Initialize();
+            var mainForm = new MainForm();
+            using var pipeCts = new CancellationTokenSource();
+            StartWakeupPipeListener(mainForm, pipeCts.Token);
+            Application.Run(mainForm);
+            pipeCts.Cancel();
+        }
+        finally
+        {
+            if (instanceMutex != null)
+            {
+                try { instanceMutex.ReleaseMutex(); } catch { }
+                instanceMutex.Dispose();
+            }
+        }
+    }
+
+    private static void TryWakeExistingInstance()
+    {
+        try
+        {
+            using var client = new NamedPipeClientStream(".", WakeupPipeName, PipeDirection.Out);
+            client.Connect(1500);
+            var bytes = Encoding.UTF8.GetBytes("WAKEUP\n");
+            client.Write(bytes, 0, bytes.Length);
+            client.Flush();
+        }
+        catch { }
+    }
+
+    private static void StartWakeupPipeListener(MainForm form, CancellationToken ct)
+    {
+        _ = Task.Run(async () =>
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    using var server = new NamedPipeServerStream(
+                        WakeupPipeName,
+                        PipeDirection.In,
+                        1,
+                        PipeTransmissionMode.Byte,
+                        PipeOptions.Asynchronous);
+                    await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
+                    var buf = new byte[64];
+                    _ = await server.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false);
+                    if (!form.IsDisposed && form.IsHandleCreated)
+                    {
+                        form.BeginInvoke(() => form.BringToFrontFromTray());
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch
+                {
+                    await Task.Delay(200, ct).ConfigureAwait(false);
+                }
+            }
+        }, ct);
     }
 
     private sealed record WwwCandidate(string Dir, Version Ver, DateTime MtimeUtc);

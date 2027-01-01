@@ -10,14 +10,36 @@ public sealed class StoragePaths
     public string WwwRoot { get; }
     public string DataRoot { get; }
     public string WebViewUserData { get; }
+    public bool IsPortable { get; }
+    public string ProxyCoreDir { get; }
+    public string BundledProxyCorePath { get; }
     public string ActiveSpace { get; private set; } = "primary";
 
     public StoragePaths()
     {
         AppRoot = AppContext.BaseDirectory;
         WwwRoot = Path.Combine(AppRoot, "wwwroot");
-        DataRoot = Path.Combine(AppRoot, "data");
+
+        var hasPortableFlag = File.Exists(Path.Combine(AppRoot, "portable.flag"));
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        var inProgramFiles = (!string.IsNullOrEmpty(pf) && AppRoot.StartsWith(pf, StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrEmpty(pf86) && AppRoot.StartsWith(pf86, StringComparison.OrdinalIgnoreCase));
+
+        if (hasPortableFlag || (!inProgramFiles && IsDirectoryWritable(AppRoot)))
+        {
+            IsPortable = true;
+            DataRoot = Path.Combine(AppRoot, "data");
+        }
+        else
+        {
+            IsPortable = false;
+            DataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MeiHaoTime");
+        }
+
         WebViewUserData = Path.Combine(DataRoot, "webview2");
+        ProxyCoreDir = Path.Combine(DataRoot, "proxy-core");
+        BundledProxyCorePath = Path.Combine(AppRoot, "proxy-core", "sing-box.exe");
 
         Directory.CreateDirectory(DataRoot);
         Directory.CreateDirectory(GetSpaceDir("primary"));
@@ -25,6 +47,21 @@ public sealed class StoragePaths
         Directory.CreateDirectory(GetDownloadsDir("primary"));
         Directory.CreateDirectory(GetDownloadsDir("second"));
         Directory.CreateDirectory(WebViewUserData);
+        Directory.CreateDirectory(ProxyCoreDir);
+    }
+
+    private static bool IsDirectoryWritable(string dir)
+    {
+        try
+        {
+            var probe = Path.Combine(dir, $".write_probe_{Guid.NewGuid():N}.tmp");
+            using (File.Create(probe, 1, FileOptions.DeleteOnClose)) { }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public string GetSpaceDir(string? space = null)

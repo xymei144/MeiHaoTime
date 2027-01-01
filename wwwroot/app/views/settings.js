@@ -1,4 +1,4 @@
-import { state, BUILD_INFO, THEME_COLORS, normalizeThemeColor, saveSettings, saveSources, switchSpace, syncSettingsFromPrimarySpace, getSourceSortPref, setSourceSortPref, togglePinSource, isSourcePinned, isSourceAbnormal, sortSourcesList } from '../core/state.js';
+import { state, BUILD_INFO, THEME_COLORS, normalizeThemeColor, getThemeNativeNavLayout, saveSettings, saveSources, applyThemeWithTransition, switchSpace, syncSettingsFromPrimarySpace, getSourceSortPref, setSourceSortPref, togglePinSource, isSourcePinned, isSourceAbnormal, sortSourcesList } from '../core/state.js';
 import { getAllHomeSources, findSourceById, getJsSourceMeta, updateJsSourceSettings, detectImportType, checkSourceHealth, updateRemoteSource, inspectAndNormalizeJsSource, invokeJsLogin } from '../core/source-runtime.js';
 import { invalidateDiscoverCache } from './discover.js';
 import { parseXtreamUrl } from '../core/m3u.js';
@@ -6,14 +6,19 @@ import { getDiagLogs, clearDiagLogs, exportDiagText, logDiag } from '../core/dia
 import { openSourceSheet, openFolderManagerModal, renderSourceIconHtml } from './source-sheet.js';
 import { callHost, showToast, showPromptDialog, showConfirmDialog } from '../core/bridge.js';
 import { checkForAppUpdate, startBackgroundDownload, cancelBackgroundDownload, installDownloadedUpdate } from '../core/updater.js';
+import { showUpdateAnnouncementModal } from '../core/changelog.js';
 import { loadArtworkCache, clearArtworkCache, getArtworkCacheCount } from '../core/tmdb.js';
+import { detectProxyInputFormat, parseProxyContent, parseSubscriptionUserinfo, extractSubscriptionTitle, isPriorityNodeDegraded, buildSingBoxConfig, normalizeSidecarProxyState, getAllSidecarNodes } from '../core/proxy-parser.js';
 import { escapeHtml, escapeAttr } from '../components/poster-card.js';
 import { badgeBox } from '../components/icons.js';
+import { refreshLiquidGlass } from '../components/liquid-glass.js';
+import { renderThemeToggleBtn, initSegmentedSliders } from '../components/micro-motion.js';
 
 let activeSection = 'appearance'; // appearance | playback | enhance | danmaku | sources | data
 let activeSourceTab = 'import';   // import | js | vod | live | builtin
 let settingsFilter = '';
 let cachedUsage = null;
+let sidecarStatus = null;
 let diagFilter = 'all';           // all | import | health | play | error
 let pendingScrollTargetId = '';
 let lastImportLogs = [];
@@ -45,12 +50,12 @@ export function renderSettings(root) {
   }
 
   const navItems = [
-    { id: 'appearance', label: '外观与窗口', icon: badgeBox('appearance', 'rgba(85,130,210,0.18)', '#79a8ff') },
-    { id: 'playback', label: '播放控制', icon: badgeBox('play', 'rgba(72,175,115,0.18)', '#67cf90') },
-    { id: 'enhance', label: '画质与补帧', icon: badgeBox('gauge', 'rgba(167,139,250,0.18)', '#c4b5fd') },
-    { id: 'danmaku', label: '弹幕与字幕', icon: badgeBox('danmaku', 'rgba(56,189,248,0.18)', '#7dd3fc') },
-    { id: 'sources', label: '内容源管理', icon: badgeBox('layers', 'rgba(130,110,210,0.18)', '#a492ff') },
-    { id: 'data', label: '网络与数据', icon: badgeBox('database', 'rgba(205,145,65,0.18)', '#e5b15d') }
+    { id: 'appearance', label: '外观与窗口', icon: badgeBox('appearance', 'var(--accent-tint)', 'var(--accent-primary)') },
+    { id: 'playback', label: '播放控制', icon: badgeBox('play', 'var(--bg-pill)', 'var(--text-primary)') },
+    { id: 'enhance', label: '画质与补帧', icon: badgeBox('gauge', 'var(--bg-pill)', 'var(--text-primary)') },
+    { id: 'danmaku', label: '弹幕与字幕', icon: badgeBox('danmaku', 'var(--bg-pill)', 'var(--text-primary)') },
+    { id: 'sources', label: '内容源管理', icon: badgeBox('layers', 'var(--bg-pill)', 'var(--text-primary)') },
+    { id: 'data', label: '网络与数据', icon: badgeBox('database', 'var(--bg-pill)', 'var(--text-primary)') }
   ];
 
   root.innerHTML = `
@@ -73,15 +78,15 @@ export function renderSettings(root) {
 
         <div class="settings-nav-foot">
           <button class="settings-nav-item" id="set-open-sources">
-            ${badgeBox('home', 'rgba(65,165,165,0.18)', '#62d0d0')}
+            ${badgeBox('home', 'var(--bg-pill)', 'var(--text-secondary)')}
             <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">全部内容源</span>
           </button>
           <button class="settings-nav-item" id="set-open-folders">
-            ${badgeBox('grid', 'rgba(130,110,210,0.18)', '#a492ff')}
+            ${badgeBox('grid', 'var(--bg-pill)', 'var(--text-secondary)')}
             <span>分类收纳管理</span>
           </button>
           <button class="settings-nav-item" id="set-switch-space">
-            ${badgeBox('lock', 'rgba(205,95,95,0.18)', '#e27b7b')}
+            ${badgeBox('lock', 'rgba(244,63,94,0.14)', '#fb7185')}
             <span>${state.space === 'second' ? '返回第一空间' : '进入第二空间'}</span>
           </button>
         </div>
@@ -216,7 +221,13 @@ function renderActivePane(root, preserveScroll = true) {
   } else {
     if (pane) pane.scrollTop = 0;
     root.scrollTop = 0;
+    inner.classList.remove('is-pane-entering');
+    void inner.offsetWidth;
+    inner.classList.add('is-pane-entering');
+    clearTimeout(inner._paneEnterTimer);
+    inner._paneEnterTimer = setTimeout(() => inner.classList.remove('is-pane-entering'), 260);
   }
+  initSegmentedSliders(inner);
 }
 
 function applyPaneSearchFilter(inner) {
@@ -251,36 +262,47 @@ function renderAppearanceHtml() {
 
     <div class="set-card">
       <div class="set-card-head">界面与排版</div>
-      <div class="set-row">
+      <div class="set-row is-stack">
         <div class="set-row-info">
-          <div class="row-title">导航布局</div>
-          <div class="row-sub">固定左侧边栏导航与分类收纳，支持折叠收起</div>
+          <div class="row-title">影院主题风格</div>
+          <div class="row-sub">2 套独立旗舰设计语言：圆角、材质、顶栏排布、窗口按钮与播放器控制坞同步切换</div>
         </div>
-        <div class="set-row-ctrl">
-          <div class="seg-control">
-            <button class="seg-btn is-active" data-nav-layout="sidebar">左侧边栏</button>
-          </div>
-        </div>
-      </div>
-      <div class="set-row">
-        <div class="set-row-info">
-          <div class="row-title">材质风格</div>
-          <div class="row-sub">切换毛玻璃氛围通透质感或纯净实色平面</div>
-        </div>
-        <div class="set-row-ctrl">
-          <div class="seg-control">
-            ${[['glass', '通透毛玻璃'], ['pure', '纯净纯色']].map(([v, l]) =>
-              `<button class="seg-btn ${(state.settings.uiStyle || 'glass') === v ? 'is-active' : ''}" data-ui-style="${v}">${l}</button>`
-            ).join('')}
-          </div>
+        <div class="theme-preview-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">
+          ${[
+            ['appletv', '液态玻璃', '清透水晶折射 · 16:9 悬浮画册', 'is-appletv'],
+            ['netflix', '暗夜影院', '纯黑巨幕美学 · 悬停扩卡预览', 'is-netflix']
+          ].map(([v, title, desc, cls]) => {
+            const active = (state.settings.cinemaTheme || 'appletv') === v;
+            const mockHtml = v === 'appletv'
+              ? `<div class="theme-mini-mock is-ap" aria-hidden="true">
+                   <div class="tm-ap-top"><span class="tm-ap-l"></span><span class="tm-ap-c"></span><span class="tm-ap-r"></span></div>
+                   <div class="tm-ap-hero"></div>
+                   <div class="tm-ap-rails"><span></span><span></span></div>
+                 </div>`
+              : `<div class="theme-mini-mock is-nf" aria-hidden="true">
+                   <div class="tm-nf-top"><span class="tm-nf-logo"></span><span class="tm-nf-nav"></span></div>
+                   <div class="tm-nf-hero"></div>
+                   <div class="tm-nf-rails"><span></span><span></span><span></span><span></span></div>
+                 </div>`;
+            return `
+              <button type="button" class="theme-preview-card ${cls} ${active ? 'is-active' : ''}" data-cinema-theme="${v}">
+                ${mockHtml}
+                <div class="theme-preview-meta">
+                  <div class="theme-preview-title">${title}</div>
+                  <div class="theme-preview-desc">${desc}</div>
+                </div>
+              </button>
+            `;
+          }).join('')}
         </div>
       </div>
       <div class="set-row">
         <div class="set-row-info">
           <div class="row-title">外观模式</div>
-          <div class="row-sub">支持跟随 Windows 系统明暗切换</div>
+          <div class="row-sub">支持深色、浅色与跟随 Windows 系统自动切换</div>
         </div>
-        <div class="set-row-ctrl">
+        <div class="set-row-ctrl" style="display:flex;align-items:center;gap:10px;">
+          ${renderThemeToggleBtn(document.documentElement.dataset.theme === 'light')}
           <div class="seg-control">
             ${[['dark', '深色'], ['light', '浅色'], ['system', '跟随系统']].map(([v, l]) =>
               `<button class="seg-btn ${state.settings.themeMode === v ? 'is-active' : ''}" data-theme-mode="${v}">${l}</button>`
@@ -288,29 +310,50 @@ function renderAppearanceHtml() {
           </div>
         </div>
       </div>
-      <div class="set-row is-stack">
+      <div class="set-row">
         <div class="set-row-info">
-          <div class="row-title">界面主题色</div>
-          <div class="row-sub">同步联动氛围光效、导航选中态与交互控件高亮</div>
+          <div class="row-title">海报尺寸密度</div>
+          <div class="row-sub">全局联动发现页横向轨道与所有网格页的卡片大小</div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          ${Object.entries(THEME_COLORS).map(([k, info]) => {
-            const active = normalizeThemeColor(state.settings.themeColor) === k;
-            return `<button class="theme-swatch-btn ${active ? 'is-active' : ''}" data-theme-color="${k}"><span class="theme-color-dot" style="background:${info.dot};"></span><span>${info.label}</span></button>`;
-          }).join('')}
+        <div class="set-row-ctrl">
+          <div class="seg-control">
+            ${[[3, '宽松'], [4, '标准'], [5, '紧凑']].map(([v, l]) =>
+              `<button class="seg-btn ${Number(state.settings.posterDensity) === v ? 'is-active' : ''}" data-density="${v}">${l}</button>`
+            ).join('')}
+          </div>
+        </div>
+      </div>
+      ${(state.settings.cinemaTheme || 'appletv') === 'appletv' ? `
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">减弱透明与模糊（流畅模式）</div>
+          <div class="row-sub">关闭液态折射、毛玻璃、渐进羽化与 Q 弹 / 3D 视差动效，降低 GPU 与 CPU 占用</div>
+        </div>
+        <div class="set-row-ctrl">
+          <button class="m3-switch ${(state.settings.uiStyle || 'glass') === 'pure' ? 'is-on' : ''}" id="sw-reduce-blur" aria-label="减弱透明与模糊"></button>
+        </div>
+      </div>
+      ` : ''}
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">一镜到底转场动画</div>
+          <div class="row-sub">点击海报进详情页时使用原生共享元素形变过渡</div>
+        </div>
+        <div class="set-row-ctrl">
+          <button class="m3-switch ${state.settings.viewTransitions !== false ? 'is-on' : ''}" id="sw-view-transitions" aria-label="一镜到底转场动画"></button>
         </div>
       </div>
       <div class="set-row">
         <div class="set-row-info">
-          <div class="row-title">海报列密度</div>
-          <div class="row-sub">控制发现页与分类页卡片列数</div>
+          <div class="row-title">关闭窗口行为</div>
+          <div class="row-sub">点击右上角关闭按钮时最小化到托盘或直接退出</div>
         </div>
         <div class="set-row-ctrl">
-          <div class="seg-control">
-            ${[[3, '3 列 · 标准'], [4, '4 列 · 紧凑'], [5, '5 列 · 密集']].map(([v, l]) =>
-              `<button class="seg-btn ${Number(state.settings.posterDensity) === v ? 'is-active' : ''}" data-density="${v}">${l}</button>`
-            ).join('')}
-          </div>
+          <select id="set-close-action" class="set-select" style="width:170px;">
+            <option value="ask" ${(state.settings.closeAction || 'ask') === 'ask' ? 'selected' : ''}>每次询问</option>
+            <option value="tray" ${state.settings.closeAction === 'tray' ? 'selected' : ''}>最小化到托盘</option>
+            <option value="exit" ${state.settings.closeAction === 'exit' ? 'selected' : ''}>直接退出软件</option>
+          </select>
         </div>
       </div>
     </div>
@@ -378,25 +421,58 @@ function renderAppearanceHtml() {
 }
 
 function bindAppearanceEvents(root, inner) {
-  inner.querySelectorAll('[data-nav-layout]').forEach(b => b.addEventListener('click', async () => {
-    await saveSettings({ navLayout: b.dataset.navLayout });
-    renderActivePane(root);
+  inner.querySelectorAll('[data-cinema-theme]').forEach(b => b.addEventListener('click', (e) => {
+    const ct = b.dataset.cinemaTheme;
+    applyThemeWithTransition(() => {
+      saveSettings({ cinemaTheme: ct, navLayout: getThemeNativeNavLayout(ct) }).catch(() => {});
+      renderActivePane(root);
+    }, e).catch(() => {});
   }));
-  inner.querySelectorAll('[data-ui-style]').forEach(b => b.addEventListener('click', async () => {
-    await saveSettings({ uiStyle: b.dataset.uiStyle });
-    renderActivePane(root);
-  }));
-  inner.querySelectorAll('[data-theme-mode]').forEach(b => b.addEventListener('click', async () => {
-    await saveSettings({ themeMode: b.dataset.themeMode });
-    renderActivePane(root);
+  inner.querySelector('#sw-reduce-blur')?.addEventListener('click', async (e) => {
+    const isPure = (state.settings.uiStyle || 'glass') === 'pure';
+    const nextPure = !isPure;
+    e.currentTarget.classList.toggle('is-on', nextPure);
+    document.documentElement.dataset.uiStyle = nextPure ? 'pure' : 'glass';
+    await saveSettings({ uiStyle: nextPure ? 'pure' : 'glass' }, true);
+    refreshLiquidGlass();
+  });
+  inner.querySelector('#sw-view-transitions')?.addEventListener('click', async (e) => {
+    const nextVal = state.settings.viewTransitions === false;
+    e.currentTarget.classList.toggle('is-on', nextVal);
+    await saveSettings({ viewTransitions: nextVal }, true);
+  });
+  inner.querySelector('#set-close-action')?.addEventListener('change', async (e) => {
+    await saveSettings({ closeAction: e.target.value || 'ask' }, true);
+  });
+  inner.querySelector('#btn-quick-theme-svg')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    const nextMode = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    btn.classList.toggle('theme-toggle--toggled', nextMode === 'light');
+    inner.querySelectorAll('[data-theme-mode]').forEach(x => x.classList.toggle('is-active', x.dataset.themeMode === nextMode));
+    applyThemeWithTransition(() => {
+      saveSettings({ themeMode: nextMode }, true).catch(() => {});
+      refreshLiquidGlass();
+    }, e).catch(() => {});
+  });
+  inner.querySelectorAll('[data-theme-mode]').forEach(b => b.addEventListener('click', (e) => {
+    const mode = b.dataset.themeMode;
+    inner.querySelectorAll('[data-theme-mode]').forEach(x => x.classList.toggle('is-active', x === b));
+    applyThemeWithTransition(() => {
+      saveSettings({ themeMode: mode }, true).catch(() => {});
+      const qb = inner.querySelector('#btn-quick-theme-svg');
+      if (qb) qb.classList.toggle('theme-toggle--toggled', document.documentElement.dataset.theme === 'light');
+      refreshLiquidGlass();
+    }, e).catch(() => {});
   }));
   inner.querySelectorAll('[data-theme-color]').forEach(b => b.addEventListener('click', async () => {
-    await saveSettings({ themeColor: b.dataset.themeColor });
-    renderActivePane(root);
+    const clr = b.dataset.themeColor;
+    inner.querySelectorAll('[data-theme-color]').forEach(x => x.classList.toggle('is-active', x === b));
+    await saveSettings({ themeColor: clr }, true);
   }));
   inner.querySelectorAll('[data-density]').forEach(b => b.addEventListener('click', async () => {
-    await saveSettings({ posterDensity: Number(b.dataset.density) });
-    renderActivePane(root);
+    const den = Number(b.dataset.density);
+    inner.querySelectorAll('[data-density]').forEach(x => x.classList.toggle('is-active', x === b));
+    await saveSettings({ posterDensity: den }, true);
   }));
 
   inner.querySelectorAll('[data-win-preset]').forEach(b => b.addEventListener('click', async () => {
@@ -409,11 +485,15 @@ function bindAppearanceEvents(root, inner) {
       mode = 'custom';
       width = w;
       height = h;
+      const wInp = inner.querySelector('#win-custom-w');
+      const hInp = inner.querySelector('#win-custom-h');
+      if (wInp) wInp.value = String(w);
+      if (hInp) hInp.value = String(h);
     }
-    await saveSettings({ windowSizeMode: mode, windowCustomWidth: width, windowCustomHeight: height });
+    inner.querySelectorAll('[data-win-preset]').forEach(x => x.classList.toggle('is-active', x === b));
+    await saveSettings({ windowSizeMode: mode, windowCustomWidth: width, windowCustomHeight: height }, true);
     await callHost('window.setDefaultSize', { mode, width, height, applyNow: true }).catch(() => {});
     showToast(`默认窗口大小已设为：${b.textContent}`);
-    renderActivePane(root);
   }));
 
   inner.querySelector('#btn-win-custom-apply')?.addEventListener('click', async () => {
@@ -776,19 +856,22 @@ function renderDanmakuHtml() {
 }
 
 function bindPlaybackEvents(root, inner) {
-  inner.querySelector('#sw-autonext')?.addEventListener('click', async () => {
-    await saveSettings({ autoNext: !state.settings.autoNext });
-    renderActivePane(root);
+  inner.querySelector('#sw-autonext')?.addEventListener('click', async (e) => {
+    const nextVal = !state.settings.autoNext;
+    e.currentTarget.classList.toggle('is-on', nextVal);
+    await saveSettings({ autoNext: nextVal }, true);
   });
   inner.querySelectorAll('[data-autonext-mode]').forEach(btn => {
     btn.addEventListener('click', async () => {
-      await saveSettings({ autoNextMode: btn.dataset.autonextMode });
-      renderActivePane(root);
+      const mode = btn.dataset.autonextMode;
+      inner.querySelectorAll('[data-autonext-mode]').forEach(b => b.classList.toggle('is-active', b === btn));
+      await saveSettings({ autoNextMode: mode }, true);
     });
   });
-  inner.querySelector('#sw-remprog')?.addEventListener('click', async () => {
-    await saveSettings({ rememberProgress: !state.settings.rememberProgress });
-    renderActivePane(root);
+  inner.querySelector('#sw-remprog')?.addEventListener('click', async (e) => {
+    const nextVal = !state.settings.rememberProgress;
+    e.currentTarget.classList.toggle('is-on', nextVal);
+    await saveSettings({ rememberProgress: nextVal }, true);
   });
   inner.querySelector('#save-player-btn')?.addEventListener('click', async () => {
     await saveSettings({
@@ -804,21 +887,22 @@ function bindPlaybackEvents(root, inner) {
 }
 
 function bindDanmakuEvents(root, inner) {
-  inner.querySelector('#sw-danmaku')?.addEventListener('click', async () => {
-    await saveSettings({ danmakuEnabled: !state.settings.danmakuEnabled });
-    renderActivePane(root);
+  inner.querySelector('#sw-danmaku')?.addEventListener('click', async (e) => {
+    const nextVal = !state.settings.danmakuEnabled;
+    e.currentTarget.classList.toggle('is-on', nextVal);
+    await saveSettings({ danmakuEnabled: nextVal }, true);
   });
   inner.querySelectorAll('[data-dm-size]').forEach(b => b.addEventListener('click', async () => {
-    await saveSettings({ danmakuFontSize: Number(b.dataset.dmSize) });
-    renderActivePane(root);
+    inner.querySelectorAll('[data-dm-size]').forEach(x => x.classList.toggle('is-active', x === b));
+    await saveSettings({ danmakuFontSize: Number(b.dataset.dmSize) }, true);
   }));
   inner.querySelectorAll('[data-dm-dens]').forEach(b => b.addEventListener('click', async () => {
-    await saveSettings({ danmakuDensity: Number(b.dataset.dmDens) });
-    renderActivePane(root);
+    inner.querySelectorAll('[data-dm-dens]').forEach(x => x.classList.toggle('is-active', x === b));
+    await saveSettings({ danmakuDensity: Number(b.dataset.dmDens) }, true);
   }));
   inner.querySelectorAll('[data-dm-area]').forEach(b => b.addEventListener('click', async () => {
-    await saveSettings({ danmakuArea: Number(b.dataset.dmArea) });
-    renderActivePane(root);
+    inner.querySelectorAll('[data-dm-area]').forEach(x => x.classList.toggle('is-active', x === b));
+    await saveSettings({ danmakuArea: Number(b.dataset.dmArea) }, true);
   }));
   inner.querySelector('#dm-opacity')?.addEventListener('input', (e) => {
     const valEl = inner.querySelector('#dm-op-val');
@@ -835,9 +919,10 @@ function bindDanmakuEvents(root, inner) {
 }
 
 function bindEnhanceEvents(root, inner) {
-  inner.querySelector('#sw-auto-enhance')?.addEventListener('click', async () => {
-    await saveSettings({ autoEnhanceByCategory: !state.settings.autoEnhanceByCategory });
-    renderActivePane(root);
+  inner.querySelector('#sw-auto-enhance')?.addEventListener('click', async (e) => {
+    const nextVal = !state.settings.autoEnhanceByCategory;
+    e.currentTarget.classList.toggle('is-on', nextVal);
+    await saveSettings({ autoEnhanceByCategory: nextVal }, true);
   });
 
   const refreshHardwareInfo = async () => {
@@ -866,21 +951,25 @@ function bindEnhanceEvents(root, inner) {
     await refreshHardwareInfo();
     showToast('已刷新硬件与小黄鸭状态');
   });
-  inner.querySelector('#sw-dgpu')?.addEventListener('click', async () => {
-    await saveSettings({ preferDedicatedGpu: state.settings.preferDedicatedGpu === false });
-    renderActivePane(root);
+  inner.querySelector('#sw-dgpu')?.addEventListener('click', async (e) => {
+    const nextVal = state.settings.preferDedicatedGpu === false;
+    e.currentTarget.classList.toggle('is-on', nextVal);
+    await saveSettings({ preferDedicatedGpu: nextVal }, true);
   });
-  inner.querySelector('#sw-deband')?.addEventListener('click', async () => {
-    await saveSettings({ enhanceDeband: !state.settings.enhanceDeband });
-    renderActivePane(root);
+  inner.querySelector('#sw-deband')?.addEventListener('click', async (e) => {
+    const nextVal = !state.settings.enhanceDeband;
+    e.currentTarget.classList.toggle('is-on', nextVal);
+    await saveSettings({ enhanceDeband: nextVal }, true);
   });
-  inner.querySelector('#sw-interp')?.addEventListener('click', async () => {
-    await saveSettings({ enhanceInterpolation: !state.settings.enhanceInterpolation });
-    renderActivePane(root);
+  inner.querySelector('#sw-interp')?.addEventListener('click', async (e) => {
+    const nextVal = !state.settings.enhanceInterpolation;
+    e.currentTarget.classList.toggle('is-on', nextVal);
+    await saveSettings({ enhanceInterpolation: nextVal }, true);
   });
-  inner.querySelector('#sw-rtxhdr')?.addEventListener('click', async () => {
-    await saveSettings({ enhanceRtxHdr: !state.settings.enhanceRtxHdr });
-    renderActivePane(root);
+  inner.querySelector('#sw-rtxhdr')?.addEventListener('click', async (e) => {
+    const nextVal = !state.settings.enhanceRtxHdr;
+    e.currentTarget.classList.toggle('is-on', nextVal);
+    await saveSettings({ enhanceRtxHdr: nextVal }, true);
   });
   inner.querySelector('#btn-ls-detect')?.addEventListener('click', async () => {
     const ls = await callHost('ls.detect', { path: inner.querySelector('#ls-path')?.value?.trim() || '' });
@@ -924,13 +1013,15 @@ function renderSourcesHtml() {
   const jsCount = (state.sources.js || []).filter(s => s.category !== 'live').length;
   const vodCount = (state.sources.vod || []).length;
   const liveCount = (state.sources.live || []).length + (state.sources.js || []).filter(s => s.category === 'live').length;
-  const allCount = jsCount + vodCount + liveCount;
+  const webCount = (state.sources.web || []).length;
+  const allCount = jsCount + vodCount + liveCount + webCount;
 
   const tabs = [
     { id: 'import', label: '快捷导入' },
     { id: 'all', label: `全部源 (${allCount})` },
     { id: 'js', label: `JS 源 (${jsCount})` },
     { id: 'vod', label: `VOD 源 (${vodCount})` },
+    { id: 'web', label: `网页源 (${webCount})` },
     { id: 'live', label: `直播源 (${liveCount})` },
     { id: 'builtin', label: '内置内容' }
   ];
@@ -1030,6 +1121,7 @@ function renderSourcesHtml() {
       ? [
           ...(state.sources.js || []).filter(s => s.category !== 'live').map(s => ({ bucket: 'js', src: s })),
           ...(state.sources.vod || []).map(s => ({ bucket: 'vod', src: s })),
+          ...(state.sources.web || []).map(s => ({ bucket: 'web', src: s })),
           ...(state.sources.js || []).filter(s => s.category === 'live').map(s => ({ bucket: 'js', src: s })),
           ...(state.sources.live || []).map(s => ({ bucket: 'live', src: s }))
         ]
@@ -1037,10 +1129,12 @@ function renderSourcesHtml() {
         ? (state.sources.js || []).filter(s => s.category !== 'live').map(s => ({ bucket: 'js', src: s }))
         : activeSourceTab === 'vod'
           ? (state.sources.vod || []).map(s => ({ bucket: 'vod', src: s }))
-          : [
-              ...(state.sources.js || []).filter(s => s.category === 'live').map(s => ({ bucket: 'js', src: s })),
-              ...(state.sources.live || []).map(s => ({ bucket: 'live', src: s }))
-            ];
+          : activeSourceTab === 'web'
+            ? (state.sources.web || []).map(s => ({ bucket: 'web', src: s }))
+            : [
+                ...(state.sources.js || []).filter(s => s.category === 'live').map(s => ({ bucket: 'js', src: s })),
+                ...(state.sources.live || []).map(s => ({ bucket: 'live', src: s }))
+              ];
     const srcSortKey = `src:${activeSourceTab}`;
     const srcSortPref = getSourceSortPref(srcSortKey);
     const manualOrder = Array.isArray(srcSortPref.order)
@@ -1111,7 +1205,7 @@ function renderSourcesHtml() {
             const pinned = isSourcePinned(s.id);
             const abnormal = isSourceAbnormal({ data: s });
             const isBlurred = Array.isArray(state.settings.blurSourceIds) && state.settings.blurSourceIds.includes(s.id);
-            const hasLogin = !!(bucket === 'js' && s.code && /\blogin\s*\(/i.test(s.code));
+            const hasLogin = bucket === 'web' || !!(bucket === 'js' && s.code && /\blogin\s*\(/i.test(s.code));
             const checkInfo = s.lastCheck ? (s.lastCheck.ok ? ` · 可用 ${s.lastCheck.ms}ms` : ` · 异常`) : '';
             const typeTag = activeSourceTab === 'all' ? (s.category === 'live' || bucket === 'live' ? '直播 · ' : `${bucket.toUpperCase()} · `) : '';
             const iconHtml = renderSourceIconHtml({ id: s.id, icon: s.customIcon || s.icon || '' }, 32);
@@ -1129,7 +1223,7 @@ function renderSourcesHtml() {
                 </div>
                 <div class="set-src-actions">
                   <button class="btn-tonal-pill" data-set-src-pin="${escapeAttr(s.id)}" style="height:28px;padding:0 10px;font-size:11.5px;${pinned ? 'background:var(--accent-tint);color:var(--accent-primary);' : ''}">${pinned ? '已置顶' : '置顶'}</button>
-                  ${hasLogin ? `<button class="btn-tonal-pill" data-login-src="${escapeAttr(s.id)}" style="height:28px;padding:0 10px;font-size:11.5px;">登录</button>` : ''}
+                  ${hasLogin ? `<button class="btn-tonal-pill" data-login-src="${escapeAttr(s.id)}" data-login-bucket="${bucket}" style="height:28px;padding:0 10px;font-size:11.5px;">登录</button>` : ''}
                   ${bucket === 'js' ? `<button class="btn-tonal-pill" data-cfg-src="${escapeAttr(s.id)}" style="height:28px;padding:0 10px;font-size:11.5px;">配置</button>` : ''}
                   <button class="btn-tonal-pill ${isBlurred ? 'is-active' : ''}" data-blur-src="${escapeAttr(s.id)}" style="height:28px;padding:0 10px;font-size:11.5px;${isBlurred ? 'background:var(--accent-tint);color:var(--accent-primary);' : ''}">${isBlurred ? '已模糊' : '模糊'}</button>
                   ${bucket === 'js' ? `<button class="btn-tonal-pill" data-clrcache-src="${escapeAttr(s.id)}" style="height:28px;padding:0 10px;font-size:11.5px;">清数据</button>` : ''}
@@ -1420,6 +1514,7 @@ function bindSourcesEvents(root, inner) {
       return [
         ...(state.sources.js || []).map(s => ({ bucket: 'js', src: s })),
         ...(state.sources.vod || []).map(s => ({ bucket: 'vod', src: s })),
+        ...(state.sources.web || []).map(s => ({ bucket: 'web', src: s })),
         ...(state.sources.live || []).map(s => ({ bucket: 'live', src: s }))
       ];
     }
@@ -1428,6 +1523,9 @@ function bindSourcesEvents(root, inner) {
     }
     if (activeSourceTab === 'vod') {
       return (state.sources.vod || []).map(s => ({ bucket: 'vod', src: s }));
+    }
+    if (activeSourceTab === 'web') {
+      return (state.sources.web || []).map(s => ({ bucket: 'web', src: s }));
     }
     return [
       ...(state.sources.js || []).filter(s => s.category === 'live').map(s => ({ bucket: 'js', src: s })),
@@ -1503,9 +1601,22 @@ function bindSourcesEvents(root, inner) {
   const findSrc = (bucket, id) => (state.sources[bucket] || []).find(x => x.id === id);
   inner.querySelectorAll('[data-cfg-src]').forEach(b => b.addEventListener('click', () => openSourceConfigModal(b.dataset.cfgSrc)));
   inner.querySelectorAll('[data-login-src]').forEach(b => b.addEventListener('click', async () => {
-    const s = findSrc('js', b.dataset.loginSrc);
+    const bucket = b.dataset.loginBucket || 'js';
+    const s = findSrc(bucket, b.dataset.loginSrc);
     if (!s) return;
     try {
+      if (bucket === 'web') {
+        const res = await callHost('browser.loginWeb', {
+          url: s.url,
+          title: `${s.customName || s.name || '网页源'} · 登录同步`,
+          proxyUrl: state.settings.httpProxy || undefined
+        });
+        if (res?.ok) {
+          invalidateDiscoverCache(s.id);
+          showToast(`已完成登录并同步 ${res.cookieCount || 0} 条 Cookie`);
+        }
+        return;
+      }
       showToast('正在打开登录...');
       const r = await invokeJsLogin(s);
       showToast(r?.account ? `已登录：${r.account}` : '登录完成');
@@ -1615,6 +1726,7 @@ function renderDataHtml() {
           <div class="row-sub">${updSub}</div>
         </div>
         <div class="set-row-ctrl">
+          <button type="button" class="btn-tonal-pill" id="btn-view-changelog">更新公告</button>
           ${upd.downloading
             ? `<button class="btn-tonal-pill" id="btn-cancel-update">取消下载</button>`
             : `<button class="btn-tonal-pill" id="btn-check-update" ${upd.checking ? 'disabled' : ''}>${upd.checking ? '检测中...' : '检查更新'}</button>`}
@@ -1632,8 +1744,177 @@ function renderDataHtml() {
       </div>
     </div>
 
+    ${(() => {
+      const sp = normalizeSidecarProxyState(state.settings.sidecarProxy);
+      const groups = sp.groups;
+      const allNodes = getAllSidecarNodes(sp);
+      const st = sidecarStatus || {};
+      const installed = Boolean(st.installed);
+      const running = Boolean(st.running);
+      const envLabel = st.isPortable === false ? '安装版目录' : '便携版目录';
+      const fmtSize = (b) => b > 1073741824 ? `${(b / 1073741824).toFixed(1)} GB` : `${Math.max(0, Math.round(b / 1048576))} MB`;
+      const allHomeSources = getAllHomeSources();
+      const ruleCount = Object.values(sp.sourceRules || {}).filter(r => r?.mode && r.mode !== 'inherit').length;
+      return `
+    <div class="set-card" id="sp-card">
+      <div class="set-card-head" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <span style="display:inline-flex;align-items:center;gap:8px;">
+          <span id="sp-status-dot" style="width:8px;height:8px;border-radius:50%;background:${running ? '#30d158' : 'var(--text-muted)'};box-shadow:${running ? '0 0 8px rgba(48,209,88,0.65)' : 'none'};"></span>
+          <span>内置智能代理（Sidecar · sing-box）</span>
+          <span id="sp-env-badge" class="inline-log-badge" style="font-size:11px;">${escapeHtml(envLabel)}</span>
+        </span>
+        <span id="sp-core-actions" style="display:inline-flex;align-items:center;gap:8px;">
+          <span id="sp-core-state" style="font-size:12px;color:var(--text-secondary);">${running ? `运行中 · 127.0.0.1:${sp.port || 17890}` : (installed ? '内核已就绪' : '未安装内核')}</span>
+          <button type="button" class="btn-tonal-pill" id="sp-download-core" style="height:28px;padding:0 12px;font-size:12px;">${installed ? '更新内核' : '一键下载内核'}</button>
+          <button type="button" class="btn-tonal-pill" id="sp-import-core" style="height:28px;padding:0 12px;font-size:12px;">导入本地内核</button>
+        </span>
+      </div>
+
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">启用软件内智能代理</div>
+          <div class="row-sub">仅作用于本软件观影、TMDB 与更新，不修改 Windows 系统代理</div>
+        </div>
+        <button type="button" class="m3-switch ${sp.enabled ? 'is-on' : ''}" id="sp-sw-enabled"></button>
+      </div>
+
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">观影分流模式</div>
+          <div class="row-sub">智能模式优先直连国内片源，自动将 TMDB / 海外源 / 失败域名切入代理</div>
+        </div>
+        <div class="seg-control">
+          <button type="button" class="seg-btn ${sp.mode === 'smart' ? 'is-active' : ''}" data-sp-mode="smart">智能观影分流</button>
+          <button type="button" class="seg-btn ${sp.mode === 'global' ? 'is-active' : ''}" data-sp-mode="global">软件内全局</button>
+        </div>
+      </div>
+
+      <div class="set-row">
+        <div class="set-row-info">
+          <div class="row-title">节点调度策略</div>
+          <div class="row-sub">自动选优通过 urltest 实时测试并切换最低延迟可用节点；优先节点可点亮 ★ 指定</div>
+        </div>
+        <div class="seg-control">
+          <button type="button" class="seg-btn ${sp.selectPolicy === 'auto' ? 'is-active' : ''}" data-sp-policy="auto">自动选优</button>
+          <button type="button" class="seg-btn ${sp.selectPolicy === 'priority' ? 'is-active' : ''}" data-sp-policy="priority">优先节点</button>
+          <button type="button" class="seg-btn ${sp.selectPolicy === 'manual' ? 'is-active' : ''}" data-sp-policy="manual">手动固定</button>
+        </div>
+      </div>
+
+      <div class="set-row is-stack">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;">
+          <div class="row-title" style="font-size:13.5px;">多格式追加导入（不覆盖已有分组）</div>
+          <span id="sp-format-badge" class="inline-log-badge" style="font-size:11px;">支持订阅链接 / 节点分享 / Base64 / Clash YAML / JSON</span>
+        </div>
+        <textarea id="sp-import-input" class="set-textarea" rows="3" style="width:100%;font-size:12px;line-height:1.5;resize:vertical;" placeholder="粘贴机场订阅链接 (https://...)、自建分享链接 (vmess/vless/trojan/ss/hy2/tuic)、Base64 文本、Clash YAML 或 JSON..."></textarea>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <input type="file" id="sp-import-file" accept=".yaml,.yml,.json,.txt,.conf" style="display:none;" />
+            <button type="button" class="btn-tonal-pill" id="sp-import-file-btn" style="height:32px;padding:0 14px;font-size:12px;">导入本地文件</button>
+          </div>
+          <button type="button" class="btn-primary-pill" id="sp-import-submit" style="height:32px;padding:0 18px;font-size:12.5px;">识别并追加导入</button>
+        </div>
+      </div>
+
+      <div class="set-row is-stack">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;">
+          <div class="row-title" style="font-size:13.5px;">代理源分组（${groups.length} 组 · 共 ${allNodes.length} 个节点）</div>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn-tonal-pill" id="sp-test-tcp" style="height:28px;padding:0 12px;font-size:12px;" ${allNodes.length === 0 ? 'disabled' : ''}>全部测速</button>
+            <button type="button" class="btn-tonal-pill" id="sp-clear-nodes" style="height:28px;padding:0 12px;font-size:12px;" ${allNodes.length === 0 ? 'disabled' : ''}>清空全部</button>
+          </div>
+        </div>
+        ${groups.length === 0 ? `
+          <div style="padding:14px 12px;border-radius:12px;background:var(--bg-input);color:var(--text-muted);font-size:12px;text-align:center;width:100%;">暂无代理分组，请在上方导入机场订阅或自建节点</div>
+        ` : `
+          <div style="display:flex;flex-direction:column;gap:10px;width:100%;">
+            ${groups.map(g => {
+              const gNodes = Array.isArray(g.nodes) ? g.nodes : [];
+              const subMeta = g.type === 'subscription' && g.info?.totalBytes
+                ? `剩余 ${fmtSize(g.info.remainBytes)} / ${fmtSize(g.info.totalBytes)}${g.info.expireTs ? ` · ${new Date(g.info.expireTs).toLocaleDateString()}` : ''}`
+                : (g.type === 'subscription' ? '订阅分组' : '手动 / 自建');
+              return `
+                <div style="border:1px solid var(--border-subtle);border-radius:12px;padding:10px 12px;background:var(--bg-input);">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    <button type="button" data-sp-grp-toggle="${escapeAttr(g.id)}" style="background:none;border:none;color:var(--text-primary);display:inline-flex;align-items:center;gap:8px;cursor:pointer;padding:0;text-align:left;">
+                      <span style="font-size:12px;opacity:0.7;">${g.collapsed ? '▸' : '▾'}</span>
+                      <span style="font-size:13px;font-weight:700;">${escapeHtml(g.name)}</span>
+                      <span class="inline-log-badge" style="font-size:11px;">${gNodes.length} 节点</span>
+                      <span style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(subMeta)}</span>
+                    </button>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                      <button type="button" class="btn-tonal-pill" data-sp-grp-rename="${escapeAttr(g.id)}" style="height:26px;padding:0 10px;font-size:11.5px;">重命名</button>
+                      ${g.type === 'subscription' && g.url ? `<button type="button" class="btn-tonal-pill" data-sp-grp-refresh="${escapeAttr(g.id)}" style="height:26px;padding:0 10px;font-size:11.5px;">刷新</button>` : ''}
+                      <button type="button" class="btn-tonal-pill" data-sp-grp-test="${escapeAttr(g.id)}" style="height:26px;padding:0 10px;font-size:11.5px;">测速</button>
+                      <button type="button" class="btn-tonal-pill" data-sp-grp-del="${escapeAttr(g.id)}" style="height:26px;padding:0 10px;font-size:11.5px;">删除</button>
+                    </div>
+                  </div>
+                  ${!g.collapsed ? `
+                    <div style="display:flex;flex-direction:column;gap:5px;max-height:190px;overflow-y:auto;margin-top:8px;padding-right:2px;">
+                      ${gNodes.map(n => {
+                        const isManualActive = sp.selectPolicy === 'manual' && (sp.activeNodeId || allNodes[0]?.id) === n.id;
+                        const isStar = sp.priorityNodeId === n.id;
+                        const lat = typeof n.latencyMs === 'number' ? n.latencyMs : null;
+                        const latText = lat === null ? '未测速' : (lat < 0 ? '超时' : `${lat} ms`);
+                        const latColor = lat === null ? 'var(--text-muted)' : (lat < 0 ? 'var(--accent-danger)' : (lat < 220 ? '#30d158' : '#e5b15d'));
+                        return `
+                          <div style="display:flex;align-items:center;gap:6px;width:100%;">
+                            <button type="button" data-sp-star="${escapeAttr(n.id)}" title="设为默认优先节点" style="flex:0 0 auto;width:28px;height:34px;border-radius:8px;border:1px solid var(--border-subtle);background:${isStar ? 'var(--accent-tint)' : 'transparent'};color:${isStar ? '#f5b841' : 'var(--text-muted)'};cursor:pointer;font-size:13px;">★</button>
+                            <button type="button" class="chip-btn ${isManualActive ? 'is-active' : ''}" data-sp-node="${escapeAttr(n.id)}" style="flex:1;height:34px;padding:0 10px;border-radius:9px;display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:left;">
+                              <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;flex:1;">
+                                <span style="font-size:10px;font-weight:700;text-transform:uppercase;padding:2px 6px;border-radius:6px;background:rgba(128,128,128,0.18);flex:0 0 auto;">${escapeHtml(n.type || 'proxy')}</span>
+                                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;">${escapeHtml(n.name)}</span>
+                              </span>
+                              <span style="font-size:11.5px;font-weight:600;color:${latColor};flex:0 0 auto;">${latText}</span>
+                            </button>
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
+      </div>
+
+      <div class="set-row is-stack">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;">
+          <div>
+            <div class="row-title" style="font-size:13.5px;">内容源专属代理规则${ruleCount > 0 ? `（已自定义 ${ruleCount} 个）` : ''}</div>
+            <div class="row-sub">可为单个内容源指定「强制直连」或固定走某个指定节点（如欧美源固定走美国节点）</div>
+          </div>
+          <button type="button" class="btn-tonal-pill" id="sp-src-rules-toggle" style="height:28px;padding:0 12px;font-size:12px;">${window.__mhtSpRulesOpen ? '收起规则' : '展开配置'}</button>
+        </div>
+        ${window.__mhtSpRulesOpen ? `
+          <div style="display:flex;flex-direction:column;gap:8px;width:100%;max-height:240px;overflow-y:auto;padding-top:4px;">
+            ${allHomeSources.map(s => {
+              const rule = sp.sourceRules?.[s.id] || { mode: 'inherit', nodeId: '' };
+              const curVal = rule.mode === 'node' && rule.nodeId ? `node:${rule.nodeId}` : (rule.mode || 'inherit');
+              return `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 10px;border-radius:10px;background:var(--bg-input);">
+                  <span style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(s.name)} <span style="font-size:11px;color:var(--text-muted);font-weight:400;">(${escapeHtml(s.group || '内置')})</span></span>
+                  <select class="set-select" data-sp-src-rule="${escapeAttr(s.id)}" style="width:210px;">
+                    <option value="inherit" ${curVal === 'inherit' ? 'selected' : ''}>跟随全局智能分流</option>
+                    <option value="direct" ${curVal === 'direct' ? 'selected' : ''}>强制直连（不走代理）</option>
+                    <option value="auto" ${curVal === 'auto' ? 'selected' : ''}>强制走主代理（智能/优先）</option>
+                    ${allNodes.map(n => `<option value="node:${escapeAttr(n.id)}" ${curVal === `node:${n.id}` ? 'selected' : ''}>指定：${escapeHtml(n.name)}</option>`).join('')}
+                  </select>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        ` : ''}
+      </div>
+    </div>`;
+    })()}
+
     <div class="set-card">
-      <div class="set-card-head">TMDB 服务与网络代理</div>
+      <div class="set-card-head" style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+        <span>TMDB 与 EPG 服务</span>
+        <button class="btn-primary-pill" id="save-tmdb-btn" style="height:30px;padding:0 16px;font-size:12px;">保存服务配置</button>
+      </div>
       <div class="set-row">
         <div class="set-row-info"><div class="row-title">TMDB API Key</div><div class="row-sub">可选，留空默认走内置网关</div></div>
         <div class="set-row-ctrl" style="width:360px;"><input id="tmdb-key" class="set-input" style="width:100%;" value="${escapeAttr(state.settings.tmdbApiKey)}" placeholder="可选：个人 TMDB v3 Key" /></div>
@@ -1650,13 +1931,14 @@ function renderDataHtml() {
         <div class="set-row-info"><div class="row-title">全局默认 EPG</div><div class="row-sub">XMLTV 节目单地址</div></div>
         <div class="set-row-ctrl" style="width:360px;"><input id="global-epg" class="set-input" style="width:100%;" value="${escapeAttr(state.settings.globalEpgUrl || '')}" placeholder="https://.../epg.xml（留空关闭）" /></div>
       </div>
-      <div class="set-row">
-        <div class="set-row-info"><div class="row-title">HTTP 代理地址</div><div class="row-sub">留空自动检测系统与本地代理</div></div>
-        <div class="set-row-ctrl" style="width:360px;">
-          <input id="http-proxy" class="set-input" style="flex:1;" value="${escapeAttr(state.settings.httpProxy)}" placeholder="http://127.0.0.1:7890" />
-          <button class="btn-primary-pill" id="save-tmdb-btn" style="height:34px;padding:0 18px;">保存配置</button>
+      ${state.settings.sidecarProxy?.enabled ? `
+        <input id="http-proxy" type="hidden" value="${escapeAttr(state.settings.httpProxy)}" />
+      ` : `
+        <div class="set-row">
+          <div class="set-row-info"><div class="row-title">外部 HTTP 代理兜底</div><div class="row-sub">未启用内置代理时生效，留空自动检测</div></div>
+          <div class="set-row-ctrl" style="width:360px;"><input id="http-proxy" class="set-input" style="width:100%;" value="${escapeAttr(state.settings.httpProxy)}" placeholder="http://127.0.0.1:7890" /></div>
         </div>
-      </div>
+      `}
     </div>
 
     <div class="set-card">
@@ -1741,6 +2023,383 @@ function renderDataHtml() {
 }
 
 function bindDataEvents(root, inner) {
+  const getSp = () => normalizeSidecarProxyState(state.settings.sidecarProxy);
+
+  const syncSidecarHeaderDom = (st) => {
+    if (!st) return;
+    sidecarStatus = st;
+    const dot = inner.querySelector('#sp-status-dot');
+    const stateEl = inner.querySelector('#sp-core-state');
+    const envEl = inner.querySelector('#sp-env-badge');
+    const dlBtn = inner.querySelector('#sp-download-core');
+    if (dot) {
+      dot.style.background = st.running ? '#30d158' : 'var(--text-muted)';
+      dot.style.boxShadow = st.running ? '0 0 8px rgba(48,209,88,0.65)' : 'none';
+    }
+    if (stateEl) {
+      stateEl.textContent = st.running
+        ? `运行中 · 127.0.0.1:${st.port || 17890}`
+        : (st.installed ? '内核已就绪' : '未安装内核');
+    }
+    if (envEl) envEl.textContent = st.isPortable === false ? '安装版目录' : '便携版目录';
+    if (dlBtn) dlBtn.textContent = st.installed ? '更新内核' : '一键下载内核';
+  };
+
+  const applySidecarRunState = async (sp) => {
+    const allNodes = getAllSidecarNodes(sp);
+    if (sp.enabled && allNodes.length > 0) {
+      const { configJson, nodePortMap } = buildSingBoxConfig(sp);
+      sp.nodePortMap = nodePortMap;
+      await saveSettings({ sidecarProxy: sp }, true);
+      const st = await callHost('proxy.start', { configJson, port: sp.port || 17890, mode: sp.mode || 'smart' });
+      syncSidecarHeaderDom(st);
+      if (!st?.running && st?.lastError) throw new Error(st.lastError);
+      return st;
+    } else {
+      const st = await callHost('proxy.stop');
+      syncSidecarHeaderDom(st);
+      return st;
+    }
+  };
+
+  callHost('proxy.status').then(syncSidecarHeaderDom).catch(() => {});
+
+  inner.querySelector('#sp-download-core')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    const prevTxt = btn.textContent;
+    btn.textContent = '下载中...';
+    try {
+      const st = await callHost('proxy.downloadCore', { proxyUrl: state.settings.httpProxy || undefined });
+      syncSidecarHeaderDom(st);
+      showToast('sing-box 内核安装成功');
+    } catch (err) {
+      showToast(`下载失败：${err?.message || err}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = sidecarStatus?.installed ? '更新内核' : prevTxt;
+    }
+  });
+
+  inner.querySelector('#sp-import-core')?.addEventListener('click', async () => {
+    try {
+      const st = await callHost('proxy.importCore');
+      if (st?.cancelled) return;
+      syncSidecarHeaderDom(st);
+      showToast('已导入本地 sing-box 内核');
+    } catch (err) {
+      showToast(`导入失败：${err?.message || err}`);
+    }
+  });
+
+  inner.querySelector('#sp-sw-enabled')?.addEventListener('click', async (e) => {
+    const sp = getSp();
+    if (!sp.enabled && getAllSidecarNodes(sp).length === 0) {
+      showToast('请先在下方导入至少一个代理节点');
+      return;
+    }
+    const nextEnabled = !sp.enabled;
+    sp.enabled = nextEnabled;
+    e.currentTarget.classList.toggle('is-on', nextEnabled);
+    await saveSettings({ sidecarProxy: sp }, true);
+    try {
+      await applySidecarRunState(sp);
+      showToast(nextEnabled ? '内置智能代理已启动' : '内置智能代理已停止');
+      renderActivePane(root);
+    } catch (err) {
+      sp.enabled = false;
+      e.currentTarget.classList.remove('is-on');
+      await saveSettings({ sidecarProxy: sp }, true);
+      showToast(`启动失败：${err?.message || err}`);
+    }
+  });
+
+  inner.querySelectorAll('[data-sp-mode]').forEach(btn => btn.addEventListener('click', async () => {
+    const mode = btn.dataset.spMode;
+    const sp = getSp();
+    if (sp.mode === mode) return;
+    sp.mode = mode;
+    inner.querySelectorAll('[data-sp-mode]').forEach(b => b.classList.toggle('is-active', b.dataset.spMode === mode));
+    initSegmentedSliders(inner);
+    await saveSettings({ sidecarProxy: sp }, true);
+    if (sp.enabled) await applySidecarRunState(sp).catch(err => showToast(`切换模式失败：${err?.message || err}`));
+    showToast(mode === 'smart' ? '已切换为智能观影分流' : '已切换为软件内全局代理');
+  }));
+
+  inner.querySelectorAll('[data-sp-policy]').forEach(btn => btn.addEventListener('click', async () => {
+    const policy = btn.dataset.spPolicy;
+    const sp = getSp();
+    if (sp.selectPolicy === policy) return;
+    sp.selectPolicy = policy;
+    inner.querySelectorAll('[data-sp-policy]').forEach(b => b.classList.toggle('is-active', b.dataset.spPolicy === policy));
+    initSegmentedSliders(inner);
+    await saveSettings({ sidecarProxy: sp }, true);
+    if (sp.enabled) await applySidecarRunState(sp).catch(err => showToast(`切换策略失败：${err?.message || err}`));
+    const labels = { auto: '自动选优 (urltest)', priority: '优先节点模式', manual: '手动固定节点' };
+    showToast(`已切换为：${labels[policy] || policy}`);
+    renderActivePane(root);
+  }));
+
+  const importInput = inner.querySelector('#sp-import-input');
+  const formatBadge = inner.querySelector('#sp-format-badge');
+  const updateFormatBadge = () => {
+    if (!importInput || !formatBadge) return;
+    const res = detectProxyInputFormat(importInput.value);
+    formatBadge.textContent = res.format === 'empty'
+      ? '支持订阅链接 / 节点分享 / Base64 / Clash YAML / JSON'
+      : `自动识别：${res.label}`;
+  };
+  importInput?.addEventListener('input', updateFormatBadge);
+
+  const fileInput = inner.querySelector('#sp-import-file');
+  inner.querySelector('#sp-import-file-btn')?.addEventListener('click', () => fileInput?.click());
+  fileInput?.addEventListener('change', async () => {
+    const f = fileInput.files?.[0];
+    if (!f || !importInput) return;
+    importInput.value = await f.text();
+    updateFormatBadge();
+    fileInput.value = '';
+  });
+
+  const doImportText = async (rawText, subUrl = '', subInfo = null, subHeaders = null) => {
+    const parsed = parseProxyContent(rawText);
+    if (!parsed.nodes || parsed.nodes.length === 0) {
+      throw new Error('未能识别到有效代理节点，请检查格式');
+    }
+    const sp = getSp();
+    if (subUrl) {
+      const resolvedTitle = extractSubscriptionTitle(subHeaders, subUrl);
+      const idx = sp.groups.findIndex(g => g.url === subUrl);
+      const existingName = idx >= 0 ? sp.groups[idx].name : '';
+      const useName = (idx >= 0 && !sp.groups[idx].customNamed && resolvedTitle) ? resolvedTitle : (existingName || resolvedTitle);
+      const grp = {
+        id: idx >= 0 ? sp.groups[idx].id : `grp_${Date.now().toString(36)}`,
+        name: useName,
+        customNamed: idx >= 0 ? Boolean(sp.groups[idx].customNamed) : false,
+        type: 'subscription',
+        url: subUrl,
+        updatedAt: Date.now(),
+        info: subInfo,
+        collapsed: idx >= 0 ? sp.groups[idx].collapsed : false,
+        nodes: parsed.nodes
+      };
+      if (idx >= 0) sp.groups[idx] = grp;
+      else sp.groups.push(grp);
+    } else {
+      let mIdx = sp.groups.findIndex(g => g.type === 'manual');
+      if (mIdx < 0) {
+        sp.groups.push({ id: 'grp_manual', name: '自建 / 手动导入', type: 'manual', url: '', updatedAt: Date.now(), info: null, collapsed: false, nodes: [] });
+        mIdx = sp.groups.length - 1;
+      }
+      const existingMap = new Map((sp.groups[mIdx].nodes || []).map(n => [n.id, n]));
+      for (const n of parsed.nodes) existingMap.set(n.id, n);
+      sp.groups[mIdx].nodes = [...existingMap.values()];
+      sp.groups[mIdx].updatedAt = Date.now();
+    }
+    if (!sp.activeNodeId) sp.activeNodeId = parsed.nodes[0].id;
+    await saveSettings({ sidecarProxy: sp }, true);
+    if (sp.enabled) await applySidecarRunState(sp).catch(() => {});
+    return parsed.nodes.length;
+  };
+
+  inner.querySelector('#sp-import-submit')?.addEventListener('click', async (e) => {
+    const raw = (importInput?.value || '').trim();
+    if (!raw) { showToast('请先粘贴订阅链接或节点内容'); return; }
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '识别导入中...';
+    try {
+      const det = detectProxyInputFormat(raw);
+      if (det.format === 'subscription-url') {
+        const res = await callHost('http.request', {
+          url: raw,
+          method: 'GET',
+          headers: { 'User-Agent': 'clash-verge/v1.7.7' },
+          timeoutSec: 20,
+          proxyUrl: state.settings.httpProxy || undefined
+        });
+        if (!res?.ok || !res?.body) throw new Error(`订阅拉取失败 (${res?.status || '网络错误'})`);
+        const info = parseSubscriptionUserinfo(res.headers?.['subscription-userinfo']);
+        const cnt = await doImportText(res.body, raw, info, res.headers);
+        showToast(`订阅追加成功：共 ${cnt} 个节点`);
+      } else {
+        const cnt = await doImportText(raw);
+        showToast(`已自动识别（${det.label}）：追加 ${cnt} 个节点`);
+      }
+      renderActivePane(root);
+    } catch (err) {
+      showToast(err?.message || '导入失败');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '识别并追加导入';
+    }
+  });
+
+  inner.querySelectorAll('[data-sp-grp-toggle]').forEach(btn => btn.addEventListener('click', async () => {
+    const gid = btn.dataset.spGrpToggle;
+    const sp = getSp();
+    sp.groups = sp.groups.map(g => g.id === gid ? { ...g, collapsed: !g.collapsed } : g);
+    await saveSettings({ sidecarProxy: sp }, true);
+    renderActivePane(root);
+  }));
+
+  inner.querySelectorAll('[data-sp-grp-refresh]').forEach(btn => btn.addEventListener('click', async () => {
+    const gid = btn.dataset.spGrpRefresh;
+    const sp = getSp();
+    const grp = sp.groups.find(g => g.id === gid);
+    if (!grp?.url) return;
+    try {
+      showToast(`正在刷新「${grp.name}」...`);
+      const res = await callHost('http.request', {
+        url: grp.url,
+        method: 'GET',
+        headers: { 'User-Agent': 'clash-verge/v1.7.7' },
+        timeoutSec: 20,
+        proxyUrl: state.settings.httpProxy || undefined
+      });
+      if (!res?.ok || !res?.body) throw new Error(`刷新失败 (${res?.status || '网络错误'})`);
+      const info = parseSubscriptionUserinfo(res.headers?.['subscription-userinfo']);
+      const cnt = await doImportText(res.body, grp.url, info, res.headers);
+      showToast(`「${grp.name}」已更新：${cnt} 个节点`);
+      renderActivePane(root);
+    } catch (err) {
+      showToast(err?.message || '刷新订阅失败');
+    }
+  }));
+
+  inner.querySelectorAll('[data-sp-grp-rename]').forEach(btn => btn.addEventListener('click', async () => {
+    const gid = btn.dataset.spGrpRename;
+    const sp = getSp();
+    const grp = sp.groups.find(g => g.id === gid);
+    if (!grp) return;
+    const nextName = await showPromptDialog({
+      title: '重命名代理分组',
+      message: '为该代理分组设置便于识别的名称：',
+      defaultValue: grp.name,
+      placeholder: '输入分组名称',
+      confirmText: '保存'
+    });
+    if (nextName === null) return;
+    const trimmed = String(nextName).trim();
+    if (!trimmed) { showToast('分组名称不能为空'); return; }
+    sp.groups = sp.groups.map(g => g.id === gid ? { ...g, name: trimmed, customNamed: true } : g);
+    await saveSettings({ sidecarProxy: sp }, true);
+    renderActivePane(root);
+    showToast(`已重命名为「${trimmed}」`);
+  }));
+
+  const runGroupSpeedTest = async (targetGid = '') => {
+    const sp = getSp();
+    const targets = targetGid
+      ? (sp.groups.find(g => g.id === targetGid)?.nodes || [])
+      : getAllSidecarNodes(sp);
+    if (targets.length === 0) return;
+    const latencies = await callHost('proxy.testTcp', {
+      nodes: targets.map(n => ({ id: n.id, server: n.server, port: n.port }))
+    });
+    sp.groups = sp.groups.map(g => {
+      if (targetGid && g.id !== targetGid) return g;
+      return { ...g, nodes: (g.nodes || []).map(n => ({ ...n, latencyMs: latencies?.[n.id] ?? n.latencyMs ?? -1 })) };
+    });
+    await saveSettings({ sidecarProxy: sp }, true);
+    const degraded = sp.enabled && sp.selectPolicy === 'priority' && isPriorityNodeDegraded(sp);
+    if (sp.enabled && sp.selectPolicy === 'priority') {
+      await applySidecarRunState(sp).catch(() => {});
+    }
+    renderActivePane(root);
+    showToast(degraded ? '节点测速完成，优先节点延迟过高，已自动切换至最优节点' : '节点测速完成');
+  };
+
+  inner.querySelector('#sp-test-tcp')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '测速中...';
+    try { await runGroupSpeedTest(''); }
+    catch (err) { showToast(`测速失败：${err?.message || err}`); }
+  });
+
+  inner.querySelectorAll('[data-sp-grp-test]').forEach(btn => btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    btn.textContent = '测速中';
+    try { await runGroupSpeedTest(btn.dataset.spGrpTest); }
+    catch (err) { showToast(`测速失败：${err?.message || err}`); }
+  }));
+
+  inner.querySelectorAll('[data-sp-grp-del]').forEach(btn => btn.addEventListener('click', async () => {
+    const gid = btn.dataset.spGrpDel;
+    const sp = getSp();
+    sp.groups = sp.groups.filter(g => g.id !== gid);
+    if (getAllSidecarNodes(sp).length === 0) {
+      sp.enabled = false;
+      await callHost('proxy.stop').catch(() => {});
+    } else if (sp.enabled) {
+      await applySidecarRunState(sp).catch(() => {});
+    }
+    await saveSettings({ sidecarProxy: sp }, true);
+    renderActivePane(root);
+    showToast('已删除代理分组');
+  }));
+
+  inner.querySelector('#sp-clear-nodes')?.addEventListener('click', async () => {
+    const sp = getSp();
+    sp.enabled = false;
+    sp.groups = [];
+    sp.activeNodeId = '';
+    sp.priorityNodeId = '';
+    sp.nodePortMap = {};
+    await saveSettings({ sidecarProxy: sp }, true);
+    await callHost('proxy.stop').catch(() => {});
+    sidecarStatus = await callHost('proxy.status').catch(() => sidecarStatus);
+    renderActivePane(root);
+    showToast('已清空全部代理分组');
+  });
+
+  inner.querySelectorAll('[data-sp-star]').forEach(btn => btn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const id = btn.dataset.spStar;
+    const sp = getSp();
+    sp.priorityNodeId = sp.priorityNodeId === id ? '' : id;
+    if (sp.priorityNodeId && sp.selectPolicy === 'auto') sp.selectPolicy = 'priority';
+    await saveSettings({ sidecarProxy: sp }, true);
+    if (sp.enabled) await applySidecarRunState(sp).catch(() => {});
+    renderActivePane(root);
+    showToast(sp.priorityNodeId ? '已设为默认优先节点' : '已取消优先节点');
+  }));
+
+  inner.querySelectorAll('[data-sp-node]').forEach(btn => btn.addEventListener('click', async () => {
+    const id = btn.dataset.spNode;
+    const sp = getSp();
+    sp.activeNodeId = id;
+    sp.selectPolicy = 'manual';
+    await saveSettings({ sidecarProxy: sp }, true);
+    if (sp.enabled) await applySidecarRunState(sp).catch(err => showToast(`切换节点失败：${err?.message || err}`));
+    const picked = getAllSidecarNodes(sp).find(n => n.id === id);
+    showToast(`已固定节点：${picked?.name || id}`);
+    renderActivePane(root);
+  }));
+
+  inner.querySelector('#sp-src-rules-toggle')?.addEventListener('click', () => {
+    window.__mhtSpRulesOpen = !window.__mhtSpRulesOpen;
+    renderActivePane(root);
+  });
+
+  inner.querySelectorAll('[data-sp-src-rule]').forEach(sel => sel.addEventListener('change', async () => {
+    const sid = sel.dataset.spSrcRule;
+    const val = sel.value || 'inherit';
+    const sp = getSp();
+    if (val === 'inherit') {
+      delete sp.sourceRules[sid];
+    } else if (val.startsWith('node:')) {
+      sp.sourceRules[sid] = { mode: 'node', nodeId: val.slice(5) };
+    } else {
+      sp.sourceRules[sid] = { mode: val };
+    }
+    await saveSettings({ sidecarProxy: sp }, true);
+    if (sp.enabled) await applySidecarRunState(sp).catch(() => {});
+    showToast('已更新该内容源代理规则');
+  }));
+
+  inner.querySelector('#btn-view-changelog')?.addEventListener('click', () => showUpdateAnnouncementModal());
   inner.querySelector('#btn-check-update')?.addEventListener('click', () => checkForAppUpdate({ silent: false }));
   inner.querySelector('#btn-download-update')?.addEventListener('click', () => startBackgroundDownload());
   inner.querySelector('#btn-cancel-update')?.addEventListener('click', () => cancelBackgroundDownload());
@@ -1757,10 +2416,11 @@ function bindDataEvents(root, inner) {
     showToast('已保存服务配置');
   });
 
-  inner.querySelector('#sw-history-en')?.addEventListener('click', async () => {
-    await saveSettings({ historyEnabled: !state.settings.historyEnabled });
-    showToast(state.settings.historyEnabled ? '已开启浏览记录' : '已关闭浏览记录');
-    renderActivePane(root);
+  inner.querySelector('#sw-history-en')?.addEventListener('click', async (e) => {
+    const nextVal = !state.settings.historyEnabled;
+    e.currentTarget.classList.toggle('is-on', nextVal);
+    await saveSettings({ historyEnabled: nextVal }, true);
+    showToast(nextVal ? '已开启浏览记录' : '已关闭浏览记录');
   });
   inner.querySelector('#clr-api-cache')?.addEventListener('click', async () => {
     state.apiCache.clear();

@@ -19,6 +19,7 @@ public sealed class HostBridge : IDisposable
     private readonly WebView2 _webView;
     private readonly StoragePaths _paths;
     private readonly LocalMediaProxy _proxy;
+    private readonly ProxyCoreManager _proxyCore;
     private readonly MpvHost _mpv;
     private readonly Panel _mpvPanel;
     private readonly HttpClient _http;
@@ -178,12 +179,13 @@ public sealed class HostBridge : IDisposable
         return true;
     }
 
-    public HostBridge(Form form, WebView2 webView, StoragePaths paths, LocalMediaProxy proxy, MpvHost mpv, Panel mpvPanel)
+    public HostBridge(Form form, WebView2 webView, StoragePaths paths, LocalMediaProxy proxy, MpvHost mpv, Panel mpvPanel, ProxyCoreManager proxyCore)
     {
         _form = form;
         _webView = webView;
         _paths = paths;
         _proxy = proxy;
+        _proxyCore = proxyCore;
         _mpv = mpv;
         _mpvPanel = mpvPanel;
 
@@ -316,6 +318,12 @@ public sealed class HostBridge : IDisposable
                     bool maximized = mf.ToggleMaximizeOrRestore();
                     _mpvOverlay?.SetMiniPipMode(mf.IsMiniPip);
                     SyncMpvOverlay();
+                    _mpvOverlay?.EnsureOnTopAndWake();
+                    _form.BeginInvoke(() =>
+                    {
+                        SyncMpvOverlay();
+                        _mpvOverlay?.EnsureOnTopAndWake();
+                    });
                     SendEvent("window.stateChanged", new
                     {
                         maximized,
@@ -330,6 +338,8 @@ public sealed class HostBridge : IDisposable
                 return _form.WindowState == FormWindowState.Maximized;
             }),
             "window.close" => OnUi(() => { _form.Close(); return true; }),
+            "window.hideToTray" => OnUi(() => { (_form as MainForm)?.HideToTray(); return true; }),
+            "window.forceExit" => OnUi(() => { (_form as MainForm)?.ForceExit(); return true; }),
             "window.startDrag" => OnUi(() => StartWindowDrag()),
             "window.startResize" => OnUi(() => StartWindowResize(payload.TryGetProperty("dir", out var dEl) ? (dEl.GetString() ?? "") : "")),
             "window.fullscreen" => OnUi(() => ToggleFullscreen(payload)),
@@ -475,6 +485,13 @@ public sealed class HostBridge : IDisposable
             "browser.loginWeb" => await HandleInteractiveLoginAsync(payload).ConfigureAwait(false),
             "browserSession.open" => OnUi(() => OpenBrowserSession(payload)),
             "browserSession.close" => OnUi(() => CloseBrowserSession(payload)),
+            "webCinema.open" => await HandleWebCinemaOpenAsync(payload).ConfigureAwait(false),
+            "webView.attach" => await HandleWebViewAttachAsync(payload).ConfigureAwait(false),
+            "webView.resize" => OnUi(() => ((MainForm)_form).ResizeWebSource(ParseRect(payload))),
+            "webView.hide" => OnUi(() => ((MainForm)_form).HideWebSource(payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("stopMedia", out var sm) && sm.ValueKind == JsonValueKind.True)),
+            "webView.goBack" => OnUi(() => ((MainForm)_form).WebSourceGoBack()),
+            "webView.goForward" => OnUi(() => ((MainForm)_form).WebSourceGoForward()),
+            "webView.reload" => OnUi(() => ((MainForm)_form).WebSourceReload()),
 
             // System & Updater
             "system.openExternal" => OpenExternal(payload),
@@ -484,6 +501,25 @@ public sealed class HostBridge : IDisposable
             "app.cancelUpdate" => CancelAppUpdate(),
             "app.installUpdate" => await InstallStagedUpdateAsync().ConfigureAwait(false),
             "app.applyUpdate" => await DownloadAppUpdateAsync(payload).ConfigureAwait(false),
+
+            // Sidecar Proxy Core
+            "proxy.status" => _proxyCore.GetStatus(),
+            "proxy.downloadCore" => await _proxyCore.DownloadCoreAsync(
+                payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("proxyUrl", out var pduEl) && pduEl.ValueKind == JsonValueKind.String ? pduEl.GetString() : null,
+                CancellationToken.None).ConfigureAwait(false),
+            "proxy.importCore" => OnUi(() =>
+            {
+                using var dlg = new OpenFileDialog { Title = "选择 sing-box 内核文件", Filter = "sing-box.exe|sing-box.exe|可执行文件 (*.exe)|*.exe" };
+                if (dlg.ShowDialog(_form) != DialogResult.OK) return (object)new { cancelled = true };
+                _proxyCore.ImportLocalCore(dlg.FileName);
+                return _proxyCore.GetStatus();
+            }),
+            "proxy.start" => await _proxyCore.StartAsync(
+                payload.GetProperty("configJson").GetString() ?? "{}",
+                payload.TryGetProperty("port", out var pPortEl) && pPortEl.TryGetInt32(out var pPort) ? pPort : 17890,
+                payload.TryGetProperty("mode", out var pModeEl) ? pModeEl.GetString() ?? "smart" : "smart").ConfigureAwait(false),
+            "proxy.stop" => ((Func<object>)(() => { _proxyCore.Stop(); return _proxyCore.GetStatus(); }))(),
+            "proxy.testTcp" => await HandleProxyTestTcpAsync(payload).ConfigureAwait(false),
             _ => throw new NotSupportedException($"Unknown bridge action: {action}")
         };
     }
@@ -506,6 +542,24 @@ public sealed class HostBridge : IDisposable
         return (T)_form.Invoke(fn)!;
     }
 
+    private static Rectangle ParseRect(JsonElement p)
+    {
+        if (p.ValueKind != JsonValueKind.Object || !p.TryGetProperty("rect", out var r)) return new Rectangle(0, 108, 1200, 700);
+        int x = r.TryGetProperty("x", out var xEl) && xEl.TryGetInt32(out var xv) ? xv : 0;
+        int y = r.TryGetProperty("y", out var yEl) && yEl.TryGetInt32(out var yv) ? yv : 108;
+        int w = r.TryGetProperty("width", out var wEl) && wEl.TryGetInt32(out var wv) ? Math.Max(100, wv) : 1200;
+        int h = r.TryGetProperty("height", out var hEl) && hEl.TryGetInt32(out var hv) ? Math.Max(100, hv) : 700;
+        return new Rectangle(x, y, w, h);
+    }
+
+    private async Task<object> HandleWebViewAttachAsync(JsonElement p)
+    {
+        var url = p.TryGetProperty("url", out var uEl) ? (uEl.GetString() ?? "") : "";
+        var proxyUrl = p.TryGetProperty("proxyUrl", out var pxEl) && pxEl.ValueKind == JsonValueKind.String ? pxEl.GetString() : null;
+        var rect = ParseRect(p);
+        return await ((MainForm)_form).AttachWebSourceAsync(url, rect, proxyUrl, SendEvent).ConfigureAwait(false);
+    }
+
     private async Task<object> HandleBrowserRunAsync(JsonElement p)
     {
         var url = p.TryGetProperty("url", out var uEl) ? (uEl.GetString() ?? "") : "";
@@ -516,18 +570,31 @@ public sealed class HostBridge : IDisposable
         }
 
         var host = uri.Host;
+        var interactive = p.TryGetProperty("interactive", out var intEl) && intEl.ValueKind == JsonValueKind.True;
+        var winTitle = p.TryGetProperty("title", out var wtEl) && wtEl.ValueKind == JsonValueKind.String ? wtEl.GetString() : null;
         var timeoutMs = p.TryGetProperty("timeoutMs", out var tEl) && tEl.TryGetInt32(out var tm)
-            ? Math.Clamp(tm, 5000, 15000)
-            : 12000;
+            ? Math.Clamp(tm, 5000, 120000)
+            : (p.TryGetProperty("timeoutSec", out var tsEl) && tsEl.TryGetInt32(out var ts)
+                ? Math.Clamp(ts * 1000, 5000, 120000)
+                : (interactive ? 90000 : 12000));
+        var returnHtml = p.TryGetProperty("returnHtml", out var rhEl) && rhEl.ValueKind == JsonValueKind.True;
+        var sniffMedia = p.TryGetProperty("sniffMedia", out var smEl) && smEl.ValueKind == JsonValueKind.True;
         var customUa = p.TryGetProperty("userAgent", out var uaEl) && uaEl.ValueKind == JsonValueKind.String ? uaEl.GetString() : null;
         var successExpr = p.TryGetProperty("success", out var sEl) && sEl.TryGetProperty("expression", out var seEl) ? seEl.GetString() : null;
         var failureExpr = p.TryGetProperty("failure", out var fEl) && fEl.TryGetProperty("expression", out var feEl) ? feEl.GetString() : null;
         var extractExpr = p.TryGetProperty("result", out var rEl) && rEl.TryGetProperty("expression", out var reEl) ? reEl.GetString()
             : (p.TryGetProperty("extract", out var eEl) && eEl.TryGetProperty("expression", out var eeEl) ? eeEl.GetString() : null);
 
-        string? proxyUrl = !string.IsNullOrEmpty(host) && _proxyDomains.ContainsKey(host)
-            ? await DetectLocalProxyAsync().ConfigureAwait(false)
-            : null;
+        var explicitProxy = p.TryGetProperty("proxyUrl", out var pxEl) && pxEl.ValueKind == JsonValueKind.String ? pxEl.GetString() : null;
+        string? proxyUrl = string.Equals(explicitProxy, "__DIRECT__", StringComparison.OrdinalIgnoreCase)
+            ? null
+            : (!string.IsNullOrWhiteSpace(explicitProxy)
+                ? explicitProxy
+                : (!string.IsNullOrEmpty(host) && _proxyDomains.ContainsKey(host) ? await DetectLocalProxyAsync().ConfigureAwait(false) : null));
+
+        var sniffTcs = new TaskCompletionSource<(string MediaUrl, Dictionary<string, string> Headers)?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? lastReqReferer = url;
+        string? lastReqUa = customUa;
 
         Form? hiddenForm = null;
         try
@@ -542,29 +609,113 @@ public sealed class HostBridge : IDisposable
             {
                 await OnUiAsync(async () =>
                 {
-                    hiddenForm = new HiddenToolForm
+                    if (interactive)
                     {
-                        ShowInTaskbar = false,
-                        Opacity = 0,
-                        FormBorderStyle = FormBorderStyle.None,
-                        StartPosition = FormStartPosition.Manual,
-                        Location = new Point(-32000, -32000),
-                        Size = new Size(1024, 720)
-                    };
+                        hiddenForm = new Form
+                        {
+                            Text = string.IsNullOrWhiteSpace(winTitle) ? "请完成网页验证或点击播放（捕获视频后自动关闭）" : winTitle,
+                            Width = 1040,
+                            Height = 720,
+                            StartPosition = FormStartPosition.CenterParent,
+                            BackColor = Color.FromArgb(14, 16, 21)
+                        };
+                    }
+                    else
+                    {
+                        hiddenForm = new HiddenToolForm
+                        {
+                            ShowInTaskbar = false,
+                            Opacity = 0.01,
+                            FormBorderStyle = FormBorderStyle.None,
+                            StartPosition = FormStartPosition.Manual,
+                            Location = new Point(0, 0),
+                            Size = new Size(960, 600)
+                        };
+                    }
                     wv = new WebView2 { Dock = DockStyle.Fill };
                     hiddenForm.Controls.Add(wv);
                     hiddenForm.Show();
 
                     Directory.CreateDirectory(solverDir);
+                    const string antiThrottle = "--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disk-cache-size=16777216 --media-cache-size=8388608";
                     var solverArgs = string.IsNullOrWhiteSpace(proxyUrl)
-                        ? "--disk-cache-size=16777216 --media-cache-size=8388608"
-                        : $"--proxy-server={proxyUrl} --disk-cache-size=16777216 --media-cache-size=8388608";
+                        ? antiThrottle
+                        : $"--proxy-server={proxyUrl} {antiThrottle}";
                     var opts = new CoreWebView2EnvironmentOptions(solverArgs);
                     var env = await CoreWebView2Environment.CreateAsync(null, solverDir, opts);
                     await wv.EnsureCoreWebView2Async(env);
-                    ConfigurePopupWebView(wv.CoreWebView2);
+                    if (!interactive) ConfigurePopupWebView(wv.CoreWebView2);
                     if (!string.IsNullOrWhiteSpace(customUa))
                         wv.CoreWebView2.Settings.UserAgent = customUa;
+                    if (!string.IsNullOrEmpty(host) && _cfCookies.TryGetValue(host, out var savedCookieStr) && !string.IsNullOrWhiteSpace(savedCookieStr))
+                    {
+                        foreach (var pair in savedCookieStr.Split(';', StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            var eq = pair.IndexOf('=');
+                            if (eq <= 0) continue;
+                            var ckName = pair[..eq].Trim();
+                            var ckVal = pair[(eq + 1)..].Trim();
+                            if (!string.IsNullOrEmpty(ckName))
+                            {
+                                try
+                                {
+                                    var ck = wv.CoreWebView2.CookieManager.CreateCookie(ckName, ckVal, host, "/");
+                                    wv.CoreWebView2.CookieManager.AddOrUpdateCookie(ck);
+                                }
+                                catch { }
+                            }
+                        }
+                    }
+                    if (sniffMedia)
+                    {
+                        wv.CoreWebView2.AddWebResourceRequestedFilter("*", Microsoft.Web.WebView2.Core.CoreWebView2WebResourceContext.All);
+                        wv.CoreWebView2.WebResourceRequested += (_, reqArgs) =>
+                        {
+                            try
+                            {
+                                var reqUrl = reqArgs.Request.Uri ?? "";
+                                if (string.IsNullOrWhiteSpace(reqUrl) || reqUrl.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return;
+                                var hRef = reqArgs.Request.Headers.Contains("Referer") ? reqArgs.Request.Headers.GetHeader("Referer") : null;
+                                var hUa = reqArgs.Request.Headers.Contains("User-Agent") ? reqArgs.Request.Headers.GetHeader("User-Agent") : null;
+                                if (!string.IsNullOrWhiteSpace(hRef)) lastReqReferer = hRef;
+                                if (!string.IsNullOrWhiteSpace(hUa)) lastReqUa = hUa;
+                                if (IsPlayableMediaUrl(reqUrl))
+                                {
+                                    var hdrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                                    hdrs["Referer"] = !string.IsNullOrWhiteSpace(hRef) ? hRef : url;
+                                    if (!string.IsNullOrWhiteSpace(hUa)) hdrs["User-Agent"] = hUa;
+                                    sniffTcs.TrySetResult((reqUrl, hdrs));
+                                }
+                            }
+                            catch { }
+                        };
+                        wv.CoreWebView2.WebResourceResponseReceived += (_, respArgs) =>
+                        {
+                            try
+                            {
+                                var rUrl = respArgs.Request.Uri ?? "";
+                                if (string.IsNullOrWhiteSpace(rUrl) || rUrl.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return;
+                                var ctype = respArgs.Response.Headers.Contains("Content-Type") ? respArgs.Response.Headers.GetHeader("Content-Type") : "";
+                                var hasRange = respArgs.Response.Headers.Contains("Content-Range");
+                                long.TryParse(respArgs.Response.Headers.Contains("Content-Length") ? respArgs.Response.Headers.GetHeader("Content-Length") : "0", out var clen);
+                                bool isOctetStream = (ctype.Contains("octet-stream", StringComparison.OrdinalIgnoreCase))
+                                    && (hasRange || clen >= 500_000)
+                                    && !System.Text.RegularExpressions.Regex.IsMatch(rUrl.Split('?')[0], @"\.(js|css|woff2?|png|jpe?g|webp|svg|wasm)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                                bool isMediaMime = ctype.Contains("mpegurl", StringComparison.OrdinalIgnoreCase)
+                                    || ctype.Contains("dash+xml", StringComparison.OrdinalIgnoreCase)
+                                    || ctype.StartsWith("video/", StringComparison.OrdinalIgnoreCase)
+                                    || isOctetStream;
+                                if ((isMediaMime || IsPlayableMediaUrl(rUrl)) && !rUrl.EndsWith(".ts", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    var hdrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                                    hdrs["Referer"] = !string.IsNullOrWhiteSpace(lastReqReferer) ? lastReqReferer : url;
+                                    if (!string.IsNullOrWhiteSpace(lastReqUa)) hdrs["User-Agent"] = lastReqUa;
+                                    sniffTcs.TrySetResult((rUrl, hdrs));
+                                }
+                            }
+                            catch { }
+                        };
+                    }
                     wv.CoreWebView2.NavigationCompleted += (_, _) => { navDone = true; };
                     wv.Source = uri;
                     initTcs.TrySetResult(true);
@@ -618,7 +769,55 @@ public sealed class HostBridge : IDisposable
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
             while (DateTime.UtcNow < deadline && hiddenForm != null && !hiddenForm.IsDisposed && wv != null)
             {
-                if (navDone)
+                if (sniffMedia && sniffTcs.Task.IsCompletedSuccessfully && sniffTcs.Task.Result is { } foundMedia)
+                {
+                    var ckList = await OnUiAsync(() => wv.CoreWebView2.CookieManager.GetCookiesAsync(foundMedia.MediaUrl)).ConfigureAwait(false);
+                    var ckStr = string.Join("; ", ckList.Select(c => $"{c.Name}={c.Value}"));
+                    if (!string.IsNullOrWhiteSpace(ckStr))
+                        foundMedia.Headers["Cookie"] = ckStr;
+                    var siteCkList = await OnUiAsync(() => wv.CoreWebView2.CookieManager.GetCookiesAsync(url)).ConfigureAwait(false);
+                    var siteCkStr = string.Join("; ", siteCkList.Select(c => $"{c.Name}={c.Value}"));
+                    if (!string.IsNullOrWhiteSpace(siteCkStr) && !string.IsNullOrEmpty(host))
+                    {
+                        _cfCookies[host] = siteCkStr;
+                        SaveSpaceCookies();
+                    }
+                    return new
+                    {
+                        ok = true,
+                        outcome = "completed",
+                        mediaUrl = foundMedia.MediaUrl,
+                        headers = foundMedia.Headers
+                    };
+                }
+
+                if (sniffMedia && navDone && !sniffTcs.Task.IsCompleted)
+                {
+                    try
+                    {
+                        var domMediaRaw = await OnUiAsync(() => wv.CoreWebView2.ExecuteScriptAsync(@"(() => {
+                            const v = document.querySelector('video');
+                            const s = v?.currentSrc || v?.src || document.querySelector('video source')?.src || '';
+                            if (s && !s.startsWith('blob:') && /^https?:\/\//i.test(s)) return s;
+                            if (window.player_aaaa && window.player_aaaa.url) {
+                                let u = String(window.player_aaaa.url).replace(/\\\//g, '/');
+                                if (window.player_aaaa.encrypt === 1) u = decodeURIComponent(u);
+                                else if (window.player_aaaa.encrypt === 2) u = decodeURIComponent(atob(u));
+                                if (/^https?:\/\//i.test(u)) return u;
+                            }
+                            return '';
+                        })()")).ConfigureAwait(false);
+                        var domMedia = JsonSerializer.Deserialize<string>(domMediaRaw) ?? "";
+                        if (!string.IsNullOrWhiteSpace(domMedia) && IsPlayableMediaUrl(domMedia))
+                        {
+                            var hdrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Referer"] = url };
+                            sniffTcs.TrySetResult((domMedia, hdrs));
+                        }
+                    }
+                    catch { }
+                }
+
+                if (navDone && !returnHtml && !sniffMedia)
                 {
                     var probeTitle = await OnUiAsync(() =>
                     {
@@ -646,9 +845,11 @@ public sealed class HostBridge : IDisposable
                         throw new InvalidOperationException("MHT_BROWSER:" + JsonSerializer.Serialize(new { code = "BROWSER_REJECTED", message = "网页验证未通过" }));
                 }
 
-                bool ok = string.IsNullOrWhiteSpace(successExpr)
-                    ? navDone
-                    : (await OnUiAsync(() => wv.CoreWebView2.ExecuteScriptAsync($"Boolean((() => ({successExpr}))())")).ConfigureAwait(false)) == "true";
+                bool ok = sniffMedia
+                    ? false
+                    : (string.IsNullOrWhiteSpace(successExpr)
+                        ? navDone
+                        : (await OnUiAsync(() => wv.CoreWebView2.ExecuteScriptAsync($"Boolean((() => ({successExpr}))())")).ConfigureAwait(false)) == "true");
 
                 if (ok)
                 {
@@ -684,6 +885,7 @@ public sealed class HostBridge : IDisposable
 
                     return new
                     {
+                        ok = true,
                         outcome = "completed",
                         cookiesSynced = true,
                         nativeChecked = true,
@@ -696,10 +898,15 @@ public sealed class HostBridge : IDisposable
                     };
                 }
 
-                await Task.Delay(400).ConfigureAwait(false);
+                await Task.Delay(260).ConfigureAwait(false);
             }
 
-            throw new TimeoutException("MHT_BROWSER:" + JsonSerializer.Serialize(new { code = "TIMEOUT", message = "网页验证超时" }));
+            if (sniffMedia && sniffTcs.Task.IsCompletedSuccessfully && sniffTcs.Task.Result is { } lastFound)
+            {
+                return new { ok = true, outcome = "completed", mediaUrl = lastFound.MediaUrl, headers = lastFound.Headers };
+            }
+
+            throw new TimeoutException("MHT_BROWSER:" + JsonSerializer.Serialize(new { code = "TIMEOUT", message = sniffMedia ? "媒体流嗅探超时" : "网页验证超时" }));
         }
         finally
         {
@@ -710,8 +917,24 @@ public sealed class HostBridge : IDisposable
         }
     }
 
+    internal static bool IsPlayableMediaUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        var clean = url.Split('?')[0].Split('#')[0].ToLowerInvariant();
+        if (clean.EndsWith(".ts") || clean.EndsWith(".js") || clean.EndsWith(".css") || clean.EndsWith(".png") || clean.EndsWith(".jpg") || clean.EndsWith(".webp") || clean.EndsWith(".svg"))
+            return false;
+        if (clean.EndsWith(".m3u8") || clean.EndsWith(".mp4") || clean.EndsWith(".flv") || clean.EndsWith(".mpd"))
+            return true;
+        return url.Contains(".m3u8?", StringComparison.OrdinalIgnoreCase)
+            || url.Contains(".mp4?", StringComparison.OrdinalIgnoreCase)
+            || url.Contains("mime=video", StringComparison.OrdinalIgnoreCase);
+    }
+
     private async Task<string?> DetectLocalProxyAsync()
     {
+        var sidecarUrl = _proxyCore.ActiveProxyUrl;
+        if (!string.IsNullOrWhiteSpace(sidecarUrl)) return sidecarUrl;
+
         if ((DateTime.UtcNow - _proxyCheckedAt).TotalSeconds < 60)
             return _detectedProxy;
 
@@ -1045,9 +1268,32 @@ public sealed class HostBridge : IDisposable
         }
 
         var cachedCookie = !string.IsNullOrEmpty(host) && _cfCookies.TryGetValue(host, out var cc) ? cc : null;
-        string? usedProxy = !string.IsNullOrWhiteSpace(explicitProxy)
+        bool forceDirect = string.Equals(explicitProxy, "__DIRECT__", StringComparison.OrdinalIgnoreCase);
+        string? usedProxy = (!forceDirect && !string.IsNullOrWhiteSpace(explicitProxy))
             ? explicitProxy
-            : (!string.IsNullOrEmpty(host) && _proxyDomains.ContainsKey(host) ? await DetectLocalProxyAsync().ConfigureAwait(false) : null);
+            : null;
+
+        if (!forceDirect && string.IsNullOrWhiteSpace(usedProxy) && !string.IsNullOrEmpty(host))
+        {
+            var sidecarUrl = _proxyCore.ActiveProxyUrl;
+            if (!string.IsNullOrWhiteSpace(sidecarUrl))
+            {
+                var isOverseasHost = host.EndsWith("themoviedb.org", StringComparison.OrdinalIgnoreCase)
+                    || host.EndsWith("tmdb.org", StringComparison.OrdinalIgnoreCase)
+                    || host.EndsWith("github.com", StringComparison.OrdinalIgnoreCase)
+                    || host.EndsWith("githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+                if (string.Equals(_proxyCore.RoutingMode, "global", StringComparison.OrdinalIgnoreCase)
+                    || isOverseasHost
+                    || _proxyDomains.ContainsKey(host))
+                {
+                    usedProxy = sidecarUrl;
+                }
+            }
+            else if (_proxyDomains.ContainsKey(host))
+            {
+                usedProxy = await DetectLocalProxyAsync().ConfigureAwait(false);
+            }
+        }
 
         (int Status, bool Ok, string FinalUrl, Dictionary<string, string> Headers, string? Body, string? BodyBase64) result;
         if (methodStr.Equals("GET", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(host) && _chromeHttpDomains.ContainsKey(host))
@@ -1077,7 +1323,8 @@ public sealed class HostBridge : IDisposable
         }
         catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException)
         {
-            if (string.IsNullOrWhiteSpace(explicitProxy) && string.IsNullOrWhiteSpace(usedProxy))
+            bool canRetryTransient = ex is HttpRequestException && (methodStr.Equals("GET", StringComparison.OrdinalIgnoreCase) || methodStr.Equals("HEAD", StringComparison.OrdinalIgnoreCase));
+            if (!forceDirect && string.IsNullOrWhiteSpace(explicitProxy) && string.IsNullOrWhiteSpace(usedProxy))
             {
                 var detected = await DetectLocalProxyAsync().ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(detected))
@@ -1086,10 +1333,20 @@ public sealed class HostBridge : IDisposable
                     result = await SendOnceAsync(usedProxy, cachedCookie).ConfigureAwait(false);
                     if (!string.IsNullOrEmpty(host)) _proxyDomains[host] = true;
                 }
+                else if (canRetryTransient)
+                {
+                    await Task.Delay(150).ConfigureAwait(false);
+                    result = await SendOnceAsync(usedProxy, cachedCookie).ConfigureAwait(false);
+                }
                 else
                 {
                     throw;
                 }
+            }
+            else if (canRetryTransient)
+            {
+                await Task.Delay(150).ConfigureAwait(false);
+                result = await SendOnceAsync(usedProxy, cachedCookie).ConfigureAwait(false);
             }
             else
             {
@@ -2331,6 +2588,50 @@ public sealed class HostBridge : IDisposable
         if (_mpvOverlay != null) return;
         _mpvOverlay = new MpvOverlayWindow(_form, (action, value) =>
         {
+            if (action == "winMin")
+            {
+                OnUi(() => { _form.WindowState = FormWindowState.Minimized; return true; });
+                return;
+            }
+            if (action == "winClose")
+            {
+                OnUi(() => { _form.Close(); return true; });
+                return;
+            }
+            if (action == "winMax")
+            {
+                OnUi(() =>
+                {
+                    if (_form is MainForm mf)
+                    {
+                        bool maximized = mf.ToggleMaximizeOrRestore();
+                        _mpvOverlay?.SetMiniPipMode(mf.IsMiniPip);
+                        SyncMpvOverlay();
+                        _mpvOverlay?.EnsureOnTopAndWake();
+                        _form.BeginInvoke(() =>
+                        {
+                            SyncMpvOverlay();
+                            _mpvOverlay?.EnsureOnTopAndWake();
+                        });
+                        SendEvent("window.stateChanged", new
+                        {
+                            maximized,
+                            fullscreen = mf.IsFullscreen,
+                            topMost = mf.IsMiniPip
+                        });
+                    }
+                    else
+                    {
+                        _form.WindowState = _form.WindowState == FormWindowState.Maximized
+                            ? FormWindowState.Normal
+                            : FormWindowState.Maximized;
+                        SyncMpvOverlay();
+                        _mpvOverlay?.EnsureOnTopAndWake();
+                    }
+                    return true;
+                });
+                return;
+            }
             if (action == "exitPip")
             {
                 OnUi(() =>
@@ -3139,21 +3440,26 @@ public sealed class HostBridge : IDisposable
         sb.AppendLine("$ErrorActionPreference = 'Stop'");
         sb.AppendLine($"$targetPid = {pid}");
         sb.AppendLine("$waitCount = 0");
-        sb.AppendLine("while ((Get-Process -Id $targetPid -ErrorAction SilentlyContinue) -and $waitCount -lt 80) {");
+        sb.AppendLine("while ((Get-Process -Id $targetPid -ErrorAction SilentlyContinue) -and $waitCount -lt 40) {");
         sb.AppendLine("  Start-Sleep -Milliseconds 250");
         sb.AppendLine("  $waitCount++");
         sb.AppendLine("}");
+        sb.AppendLine("if (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) { Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue }");
+        sb.AppendLine("Get-Process -Name 'sing-box' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue");
         sb.AppendLine($"$src = '{sourceDir.Replace("'", "''")}'");
         sb.AppendLine($"$dst = '{appDir.Replace("'", "''")}'");
         sb.AppendLine("$nestedWww = Join-Path $dst 'wwwroot\\wwwroot'");
         sb.AppendLine("if (Test-Path -LiteralPath $nestedWww) { Remove-Item -LiteralPath $nestedWww -Recurse -Force -ErrorAction SilentlyContinue }");
-        sb.AppendLine("Get-ChildItem -LiteralPath $src -Force | Where-Object { $_.Name -ne 'data' } | ForEach-Object {");
-        sb.AppendLine("  $destPath = Join-Path $dst $_.Name");
-        sb.AppendLine("  if ($_.PSIsContainer) {");
-        sb.AppendLine("    if (Test-Path -LiteralPath $destPath) { Remove-Item -LiteralPath $destPath -Recurse -Force -ErrorAction SilentlyContinue }");
-        sb.AppendLine("    Copy-Item -LiteralPath $_.FullName -Destination $destPath -Recurse -Force");
-        sb.AppendLine("  } else {");
-        sb.AppendLine("    Copy-Item -LiteralPath $_.FullName -Destination $destPath -Force");
+        sb.AppendLine("& robocopy $src $dst /E /XD data /R:12 /W:1 /NFL /NDL /NJH /NJS | Out-Null");
+        sb.AppendLine("if ($LASTEXITCODE -ge 8) {");
+        sb.AppendLine("  Get-ChildItem -LiteralPath $src -Force | Where-Object { $_.Name -ne 'data' } | ForEach-Object {");
+        sb.AppendLine("    $destPath = Join-Path $dst $_.Name");
+        sb.AppendLine("    if ($_.PSIsContainer) {");
+        sb.AppendLine("      if (Test-Path -LiteralPath $destPath) { Remove-Item -LiteralPath $destPath -Recurse -Force -ErrorAction SilentlyContinue }");
+        sb.AppendLine("      Copy-Item -LiteralPath $_.FullName -Destination $destPath -Recurse -Force");
+        sb.AppendLine("    } else {");
+        sb.AppendLine("      Copy-Item -LiteralPath $_.FullName -Destination $destPath -Force");
+        sb.AppendLine("    }");
         sb.AppendLine("  }");
         sb.AppendLine("}");
         sb.AppendLine("$exe = Join-Path $dst 'MeiHaoTime.exe'");
@@ -3164,26 +3470,262 @@ public sealed class HostBridge : IDisposable
         await File.WriteAllTextAsync(scriptPath, sb.ToString(), new UTF8Encoding(true)).ConfigureAwait(false);
 
         SendEvent("app.updateProgress", new { stage = "restarting", percent = 100 });
+        _proxyCore.Stop();
 
         var shellExe = File.Exists(@"C:\Program Files\PowerShell\7\pwsh.exe")
             ? @"C:\Program Files\PowerShell\7\pwsh.exe"
             : "powershell.exe";
-        Process.Start(new ProcessStartInfo
+        var psi = new ProcessStartInfo
         {
             FileName = shellExe,
             Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"",
             UseShellExecute = true,
             WindowStyle = ProcessWindowStyle.Hidden
-        });
+        };
+        if (!_paths.IsPortable)
+            psi.Verb = "runas";
+        Process.Start(psi);
 
         _ = Task.Run(async () =>
         {
             await Task.Delay(350).ConfigureAwait(false);
             if (!_form.IsDisposed)
-                _form.BeginInvoke(() => { try { _form.Close(); } catch { } });
+                _form.BeginInvoke(() => { try { (_form as MainForm)?.ForceExit(); } catch { } });
         });
 
         return new { ok = true };
+    }
+
+    private async Task<object> HandleWebCinemaOpenAsync(JsonElement p)
+    {
+        var rawUrl = p.TryGetProperty("url", out var uEl) ? (uEl.GetString() ?? "").Trim() : "";
+        if (string.IsNullOrWhiteSpace(rawUrl))
+            throw new ArgumentException("url required");
+        if (!rawUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !rawUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            rawUrl = "https://" + rawUrl;
+
+        var title = p.TryGetProperty("title", out var tEl) ? (tEl.GetString() ?? "").Trim() : "";
+        var autoTakeover = p.TryGetProperty("autoTakeover", out var atEl) && atEl.ValueKind == JsonValueKind.True;
+        var proxyUrl = _proxyCore.ActiveProxyUrl ?? await DetectLocalProxyAsync().ConfigureAwait(false);
+
+        return await OnUi(() => OpenWebCinemaWindowAsync(rawUrl, title, autoTakeover, proxyUrl)).ConfigureAwait(false);
+    }
+
+    private async Task<object> OpenWebCinemaWindowAsync(string url, string initialTitle, bool autoTakeover, string? proxyUrl)
+    {
+        var darkBg = Color.FromArgb(16, 18, 24);
+        var barBg = Color.FromArgb(24, 27, 35);
+        var win = new Form
+        {
+            Text = string.IsNullOrWhiteSpace(initialTitle) ? "网页观影 · 莓好时光" : $"{initialTitle} · 网页观影",
+            Size = new Size(1280, 820),
+            StartPosition = FormStartPosition.CenterParent,
+            BackColor = darkBg,
+            ForeColor = Color.White,
+            MinimumSize = new Size(920, 600)
+        };
+        try { win.Icon = _form.Icon; } catch { }
+
+        var bar = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = barBg, Padding = new Padding(8, 6, 8, 6) };
+        Button MakeBtn(string text, int width, Color? bg = null) => new()
+        {
+            Text = text,
+            Width = width,
+            Height = 32,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = bg ?? Color.FromArgb(38, 42, 54),
+            ForeColor = Color.White,
+            Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular),
+            Cursor = Cursors.Hand,
+            Margin = new Padding(0, 0, 6, 0)
+        };
+        var backBtn = MakeBtn("←", 34);
+        var fwdBtn = MakeBtn("→", 34);
+        var reloadBtn = MakeBtn("↻", 34);
+        var playBtn = MakeBtn("▶ 等待嗅探视频...", 170, Color.FromArgb(50, 55, 68));
+        playBtn.Enabled = false;
+        playBtn.Dock = DockStyle.Right;
+        var favBtn = MakeBtn("★ 收藏", 76);
+        favBtn.Dock = DockStyle.Right;
+        var addrBox = new TextBox
+        {
+            Text = url,
+            Dock = DockStyle.Fill,
+            BackColor = Color.FromArgb(14, 16, 22),
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = new Font("Microsoft YaHei UI", 9.5f)
+        };
+
+        var leftFlow = new FlowLayoutPanel { Dock = DockStyle.Left, Width = 122, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, BackColor = barBg };
+        leftFlow.Controls.Add(backBtn);
+        leftFlow.Controls.Add(fwdBtn);
+        leftFlow.Controls.Add(reloadBtn);
+
+        bar.Controls.Add(addrBox);
+        bar.Controls.Add(leftFlow);
+        bar.Controls.Add(favBtn);
+        bar.Controls.Add(playBtn);
+
+        var wv = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = darkBg };
+        win.Controls.Add(wv);
+        win.Controls.Add(bar);
+
+        string? detectedUrl = null;
+        string detectedFormat = "HLS";
+        string detectedPageUrl = url;
+        bool takenOverForPage = false;
+
+        async Task TriggerNativePlayAsync()
+        {
+            if (string.IsNullOrWhiteSpace(detectedUrl) || wv.IsDisposed || wv.CoreWebView2 == null) return;
+            var curUrl = wv.CoreWebView2.Source ?? detectedPageUrl;
+            var pageTitle = wv.CoreWebView2.DocumentTitle ?? initialTitle;
+            var cookieList = await wv.CoreWebView2.CookieManager.GetCookiesAsync(curUrl);
+            var cookieStr = string.Join("; ", cookieList.Select(c => $"{c.Name}={c.Value}"));
+            var headers = new Dictionary<string, string>
+            {
+                ["Referer"] = curUrl,
+                ["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            };
+            if (!string.IsNullOrWhiteSpace(cookieStr)) headers["Cookie"] = cookieStr;
+
+            SendEvent("webCinema.playInNative", new
+            {
+                url = detectedUrl,
+                pageUrl = curUrl,
+                title = string.IsNullOrWhiteSpace(pageTitle) ? "网页视频" : pageTitle,
+                format = detectedFormat,
+                headers
+            });
+            if (_form is MainForm mf && !_form.IsDisposed)
+                _form.BeginInvoke(() => mf.BringToFrontFromTray());
+        }
+
+        playBtn.Click += async (_, _) => await TriggerNativePlayAsync();
+        favBtn.Click += (_, _) =>
+        {
+            if (wv.CoreWebView2 == null) return;
+            SendEvent("webCinema.bookmark", new
+            {
+                url = wv.CoreWebView2.Source ?? addrBox.Text.Trim(),
+                title = string.IsNullOrWhiteSpace(wv.CoreWebView2.DocumentTitle) ? addrBox.Text.Trim() : wv.CoreWebView2.DocumentTitle
+            });
+        };
+        backBtn.Click += (_, _) => { if (wv.CoreWebView2?.CanGoBack == true) wv.CoreWebView2.GoBack(); };
+        fwdBtn.Click += (_, _) => { if (wv.CoreWebView2?.CanGoForward == true) wv.CoreWebView2.GoForward(); };
+        reloadBtn.Click += (_, _) => { try { wv.CoreWebView2?.Reload(); } catch { } };
+        addrBox.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter || wv.CoreWebView2 == null) return;
+            e.SuppressKeyPress = true;
+            var target = addrBox.Text.Trim();
+            if (!target.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !target.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                target = "https://" + target;
+            try { wv.CoreWebView2.Navigate(target); } catch { }
+        };
+
+        win.Show(_form);
+
+        try
+        {
+            var wcDir = Path.Combine(_paths.WebViewUserData, "web_cinema");
+            Directory.CreateDirectory(wcDir);
+            var args = string.IsNullOrWhiteSpace(proxyUrl)
+                ? "--disk-cache-size=67108864 --media-cache-size=33554432"
+                : $"--proxy-server={proxyUrl} --disk-cache-size=67108864 --media-cache-size=33554432";
+            var env = await CoreWebView2Environment.CreateAsync(null, wcDir, new CoreWebView2EnvironmentOptions(args));
+            await wv.EnsureCoreWebView2Async(env);
+            ConfigurePopupWebView(wv.CoreWebView2);
+
+            wv.CoreWebView2.NavigationStarting += (_, e) =>
+            {
+                detectedUrl = null;
+                takenOverForPage = false;
+                detectedPageUrl = e.Uri;
+                if (!win.IsDisposed)
+                {
+                    win.BeginInvoke(() =>
+                    {
+                        addrBox.Text = e.Uri;
+                        playBtn.Enabled = false;
+                        playBtn.BackColor = Color.FromArgb(50, 55, 68);
+                        playBtn.Text = "▶ 等待嗅探视频...";
+                    });
+                }
+            };
+            wv.CoreWebView2.DocumentTitleChanged += (_, _) =>
+            {
+                if (!win.IsDisposed && wv.CoreWebView2 != null)
+                {
+                    var t = wv.CoreWebView2.DocumentTitle;
+                    if (!string.IsNullOrWhiteSpace(t))
+                        win.BeginInvoke(() => win.Text = $"{t} · 网页观影");
+                }
+            };
+            wv.CoreWebView2.WebResourceResponseReceived += (_, e) =>
+            {
+                try
+                {
+                    var rUrl = e.Request.Uri ?? "";
+                    if (string.IsNullOrWhiteSpace(rUrl) || rUrl.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return;
+                    var lower = rUrl.ToLowerInvariant();
+                    if (lower.Contains(".ts?") || lower.EndsWith(".ts") || lower.Contains("favicon")) return;
+
+                    var ct = "";
+                    try { ct = e.Response.Headers.GetHeader("Content-Type").ToLowerInvariant(); } catch { }
+
+                    string? fmt = null;
+                    if (lower.Contains(".m3u8") || ct.Contains("mpegurl")) fmt = "HLS";
+                    else if (lower.Contains(".mp4") || ct.Contains("video/mp4")) fmt = "MP4";
+                    else if (lower.Contains(".flv") || ct.Contains("video/x-flv")) fmt = "FLV";
+
+                    if (fmt == null || e.Response.StatusCode >= 400) return;
+
+                    detectedUrl = rUrl;
+                    detectedFormat = fmt;
+                    if (!win.IsDisposed)
+                    {
+                        win.BeginInvoke(async () =>
+                        {
+                            playBtn.Enabled = true;
+                            playBtn.BackColor = Color.FromArgb(10, 132, 255);
+                            playBtn.Text = $"▶ 原生播放 ({fmt})";
+                            if (autoTakeover && !takenOverForPage)
+                            {
+                                takenOverForPage = true;
+                                await TriggerNativePlayAsync();
+                                win.WindowState = FormWindowState.Minimized;
+                            }
+                        });
+                    }
+                }
+                catch { }
+            };
+
+            wv.CoreWebView2.Navigate(url);
+        }
+        catch { }
+
+        return new { ok = true };
+    }
+
+    private async Task<object> HandleProxyTestTcpAsync(JsonElement p)
+    {
+        var list = new List<(string Id, string Server, int Port)>();
+        if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("nodes", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in arr.EnumerateArray())
+            {
+                var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                var server = item.TryGetProperty("server", out var sEl) ? sEl.GetString() ?? "" : "";
+                var port = item.TryGetProperty("port", out var pEl) && pEl.TryGetInt32(out var pv) ? pv : 0;
+                if (!string.IsNullOrWhiteSpace(id))
+                    list.Add((id, server, port));
+            }
+        }
+        return await _proxyCore.TestNodesTcpAsync(list).ConfigureAwait(false);
     }
 
     public void Dispose()

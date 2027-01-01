@@ -1,5 +1,6 @@
 import { callHost, onHostEvent } from './bridge.js';
 import { state, saveSources } from './state.js';
+import { resolveProxyUrlForSource } from './proxy-parser.js';
 import { tmdbFetch } from './tmdb.js';
 import { logDiag, formatSourceError } from './diagnostics.js';
 
@@ -107,7 +108,7 @@ export async function ensureJsSandbox(source) {
       const res = await callHost('http.request', {
         url: source.url,
         method: 'GET',
-        proxyUrl: state.settings.httpProxy || undefined
+        proxyUrl: resolveProxyUrlForSource(state.settings.sidecarProxy, state.settings.httpProxy, source.id)
       });
       if (!res?.ok) throw new Error(`下载脚本失败: ${source.name}`);
       code = res.body;
@@ -237,7 +238,7 @@ async function handleSandboxHostCall(method, params, sourceId) {
       allowRedirects: params.allow_redirects !== false,
       responseType: params.base64Data ? 'base64' : 'text',
       timeoutSec: params.timeout ? Math.min(20, Math.max(5, Math.ceil(Number(params.timeout)))) : 10,
-      proxyUrl: state.settings.httpProxy || undefined
+      proxyUrl: resolveProxyUrlForSource(state.settings.sidecarProxy, state.settings.httpProxy, sourceId)
     });
     const entry = sandboxes.get(sourceId);
     let data = params.base64Data ? (res?.bodyBase64 || '') : (res?.body || '');
@@ -730,7 +731,7 @@ export function createSourceHlsLoader(source, processor, baseHeaders = {}) {
           headers: reqObj.headers,
           body: reqObj.body,
           responseType: isBinary ? 'base64' : 'text',
-          proxyUrl: state.settings.httpProxy || undefined
+          proxyUrl: resolveProxyUrlForSource(state.settings.sidecarProxy, state.settings.httpProxy, source.id)
         });
         if (this.aborted) return;
         const tEnd = performance.now();
@@ -822,13 +823,14 @@ export async function inspectAndNormalizeJsSource(rawCode, fallbackName = '未�
   };
 }
 
-export async function loadVodDiscover(source, typeId = '', page = 1) {
+export async function loadVodDiscover(source, typeId = '', page = 1, opts = {}) {
   const qs = typeId && typeId !== 'all' ? `ac=detail&t=${encodeURIComponent(typeId)}&pg=${page}` : `ac=detail&pg=${page}`;
   const url = `${source.url}${source.url.includes('?') ? '&' : '?'}${qs}`;
-  const res = await callHost('http.request', { url, method: 'GET', proxyUrl: state.settings.httpProxy || undefined });
+  const proxyUrl = resolveProxyUrlForSource(state.settings.sidecarProxy, state.settings.httpProxy, source.id);
+  const res = await callHost('http.request', { url, method: 'GET', proxyUrl });
   if (!res?.ok) throw new Error(`VOD 请求失败 (HTTP ${res?.status || 0})`);
   const parsed = parseVodResponse(res.body);
-  const items = (parsed.list || []).map(v => ({
+  const mapVodItem = (v) => ({
     id: String(v.vod_id),
     sourceId: source.id,
     mediaType: 'movie',
@@ -839,14 +841,53 @@ export async function loadVodDiscover(source, typeId = '', page = 1) {
     backdrop: v.vod_pic,
     overview: v.vod_content || v.vod_blurb || '',
     raw: v
-  }));
-  const cats = (parsed.class || []).map(c => ({ id: String(c.type_id), label: c.type_name }));
-  return {
+  });
+  const items = (parsed.list || []).map(mapVodItem);
+  const rawClasses = Array.isArray(parsed.class) ? parsed.class : [];
+  const topClasses = rawClasses.filter(c => c.type_pid === undefined || Number(c.type_pid) === 0);
+  const orderedCats = (topClasses.length > 0 ? topClasses : rawClasses).map(c => ({
+    id: String(c.type_id),
+    label: String(c.type_name || '').trim()
+  })).filter(c => c.label);
+  const allCats = [{ id: 'all', label: '推荐' }, ...orderedCats];
+  const filters = orderedCats.length > 0 ? [{
+    name: 'typeId',
+    title: '分类',
+    value: typeId || 'all',
+    enumOptions: allCats.map(c => ({ value: c.id, title: c.label }))
+  }] : [];
+
+  const result = {
     heroType: 'fanned',
     heroItems: items.filter(x => x.poster).slice(0, 6),
-    categories: [{ id: 'all', label: '全部' }, ...cats],
-    rails: [{ id: 'latest', title: '最近更新', items }]
+    categories: allCats,
+    filters,
+    rails: [{ id: typeId || 'latest', title: typeId && typeId !== 'all' ? (orderedCats.find(c => c.id === typeId)?.label || '分类内容') : '最近更新', items }]
   };
+
+  if ((!typeId || typeId === 'all') && page === 1 && orderedCats.length > 0 && !opts.fastOnly) {
+    const majorRe = /^(电影|电影片|剧集|连续剧|电视剧|动漫|动画|综艺|短剧|纪录片|美剧|韩剧|日剧|港剧|国产剧)/;
+    const majorCats = [
+      ...orderedCats.filter(c => majorRe.test(c.label)),
+      ...orderedCats.filter(c => !majorRe.test(c.label))
+    ].slice(0, 3);
+    const extraRails = await Promise.all(majorCats.map(async (c) => {
+      try {
+        const subUrl = `${source.url}${source.url.includes('?') ? '&' : '?'}ac=detail&t=${encodeURIComponent(c.id)}&pg=1`;
+        const r = await callHost('http.request', { url: subUrl, method: 'GET', proxyUrl, timeoutSec: 10 });
+        if (!r?.ok) return null;
+        const p = parseVodResponse(r.body);
+        const list = (p.list || []).map(mapVodItem);
+        return list.length > 0 ? { id: c.id, title: c.label, filterKey: 'typeId', items: list } : null;
+      } catch {
+        return null;
+      }
+    }));
+    for (const er of extraRails) {
+      if (er) result.rails.push(er);
+    }
+  }
+  return result;
 }
 
 export function parseVodResponse(body = '') {
@@ -910,7 +951,7 @@ export async function checkSourceHealth(type, src) {
 
 export async function updateRemoteSource(type, src) {
   if (!src.url) throw new Error('本地导入的源无远程订阅地址');
-  const res = await callHost('http.request', { url: src.url, method: 'GET', proxyUrl: state.settings.httpProxy || undefined });
+  const res = await callHost('http.request', { url: src.url, method: 'GET', proxyUrl: resolveProxyUrlForSource(state.settings.sidecarProxy, state.settings.httpProxy, src.id) });
   if (!res?.ok) throw new Error(`更新失败 (HTTP ${res?.status || 0})`);
   if (type === 'js') {
     let code = res.body;
@@ -954,6 +995,10 @@ export function getAllHomeSources() {
   for (const l of state.sources.live) {
     if (l.enabled === false) continue;
     list.push({ id: l.id, name: l.customName || l.name, group: '直播', icon: l.customIcon || l.icon || '', badge: 'LIVE', data: l });
+  }
+  for (const w of (state.sources.web || [])) {
+    if (w.enabled === false) continue;
+    list.push({ id: w.id, name: w.customName || w.name, group: '网页', icon: w.customIcon || w.icon || inferSiteFavicon(w.url), badge: 'WEB', data: w });
   }
   return list;
 }
@@ -1021,5 +1066,7 @@ export async function autoMigrateExistingSources() {
 export function findSourceById(sourceId) {
   if (sourceId === 'builtin_podcasts') return { id: 'builtin_podcasts', name: '播客', url: '/assets/runtime/modules/podcasts.source.js' };
   if (sourceId === 'builtin_radio') return { id: 'builtin_radio', name: '电台', url: '/assets/runtime/modules/radio.source.js' };
-  return state.sources.js.find(s => s.id === sourceId) || null;
+  return state.sources.js.find(s => s.id === sourceId)
+    || (state.sources.web || []).find(w => w.id === sourceId)
+    || null;
 }

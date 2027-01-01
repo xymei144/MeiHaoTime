@@ -1,45 +1,49 @@
 :root {
   color-scheme: dark;
-  --bg-canvas: #0b0d13;
-  --bg-surface: #151923;
-  --bg-surface-2: #1d2230;
-  --bg-card: rgba(22, 26, 38, 0.52);
-  --bg-sidebar: rgba(16, 19, 28, 0.58);
-  --bg-sidebar-solid: #12151d;
-  --bg-subnav: rgba(18, 22, 32, 0.44);
-  --bg-modal: rgba(20, 24, 34, 0.78);
-  --bg-modal-solid: #161a24;
-  --bg-popover: rgba(24, 28, 38, 0.94);
-  --bg-topbar-scrolled: rgba(13, 15, 20, 0.82);
+  --bg-canvas: #09090b;
+  --bg-surface: #121318;
+  --bg-surface-2: #1a1c24;
+  --bg-card: rgba(20, 22, 29, 0.62);
+  --bg-sidebar: rgba(11, 12, 16, 0.86);
+  --bg-sidebar-solid: #0c0d11;
+  --bg-subnav: rgba(15, 17, 23, 0.56);
+  --bg-modal: rgba(18, 20, 27, 0.84);
+  --bg-modal-solid: #12141b;
+  --bg-popover: rgba(20, 22, 30, 0.96);
+  --bg-topbar-scrolled: rgba(9, 9, 11, 0.86);
   --bg-input: rgba(255, 255, 255, 0.06);
-  --bg-glass: rgba(23, 26, 33, 0.68);
+  --bg-glass: rgba(18, 20, 27, 0.72);
   --bg-pill: rgba(255, 255, 255, 0.08);
   --bg-pill-hover: rgba(255, 255, 255, 0.14);
-  --bg-hover: rgba(255, 255, 255, 0.075);
-  --border-subtle: rgba(255, 255, 255, 0.085);
-  --border-strong: rgba(255, 255, 255, 0.17);
+  --bg-hover: rgba(255, 255, 255, 0.07);
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.14);
 
-  --card-blur: blur(22px) saturate(1.45);
-  --card-shadow: 0 10px 30px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  --card-border: rgba(255, 255, 255, 0.10);
+  --hero-scrim-top: rgba(9, 9, 11, 0.22);
+  --hero-scrim-mid: rgba(9, 9, 11, 0.72);
+  --hero-scrim-side: rgba(9, 9, 11, 0.82);
 
-  --text-primary: #f2f4f8;
-  --text-secondary: #9aa2b1;
-  --text-muted: #6c7484;
+  --card-blur: blur(22px) saturate(1.4);
+  --card-shadow: 0 12px 32px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --card-border: rgba(255, 255, 255, 0.08);
 
-  --win-btn-color: rgba(242, 244, 248, 0.78);
+  --text-primary: #f5f5f7;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+
+  --win-btn-color: rgba(245, 245, 247, 0.78);
   --win-btn-hover: rgba(255, 255, 255, 0.12);
-  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.62);
-  --scrollbar-thumb: rgba(255, 255, 255, 0.15);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.68);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.26);
 
-  --accent-primary: #c4b5fd;
-  --accent-primary-text: #1a1033;
-  --accent-tint: rgba(167, 139, 250, 0.22);
-  --accent-glow: rgba(168, 85, 247, 0.34);
-  --accent-glow-2: rgba(59, 130, 246, 0.24);
-  --accent-border: rgba(196, 181, 253, 0.48);
-  --accent-shadow: rgba(168, 85, 247, 0.38);
+  --accent-primary: #ffffff;
+  --accent-primary-text: #09090b;
+  --accent-tint: rgba(255, 255, 255, 0.12);
+  --accent-glow: rgba(255, 255, 255, 0.06);
+  --accent-glow-2: rgba(148, 163, 184, 0.05);
+  --accent-border: rgba(255, 255, 255, 0.22);
+  --accent-shadow: rgba(0, 0, 0, 0.45);
   --accent-gold: #f5b841;
   --accent-danger: #f26d6d;
 
@@ -74,6 +78,10 @@
   --bg-hover: rgba(15, 23, 42, 0.055);
   --border-subtle: rgba(15, 23, 42, 0.09);
   --border-strong: rgba(15, 23, 42, 0.18);
+
+  --hero-scrim-top: rgba(237, 241, 248, 0.18);
+  --hero-scrim-mid: rgba(237, 241, 248, 0.74);
+  --hero-scrim-side: rgba(237, 241, 248, 0.80);
 
   --card-blur: blur(24px) saturate(1.65);
   --card-shadow: 0 10px 30px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.9);

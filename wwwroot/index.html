@@ -8,12 +8,16 @@
   <link rel="stylesheet" href="/app/styles/tokens.css" />
   <link rel="stylesheet" href="/app/styles/layout.css" />
   <link rel="stylesheet" href="/app/styles/components.css" />
+  <link rel="stylesheet" href="/vendor/theme-toggles-expand.min.css" />
+  <link rel="stylesheet" href="/app/styles/cinema-base.css" />
+  <link rel="stylesheet" href="/app/styles/theme-appletv.css" />
+  <link rel="stylesheet" href="/app/styles/theme-netflix.css" />
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
 </head>
 <body>
   <div id="app" class="app-shell">
     <div id="ambient-bg" class="ambient-bg"></div>
-    <div id="win-controls" class="win-controls" aria-label="窗口控制">
+    <div id="win-controls" class="win-controls" data-lg="win-controls" data-lg-radius="999" data-lg-bezel="12" data-lg-scale="24" data-lg-blur="2" aria-label="窗口控制">
       <button class="win-btn" data-win="min" title="最小化" aria-label="最小化">
         <svg viewBox="0 0 16 16"><line x1="3.5" y1="8" x2="12.5" y2="8"/></svg>
       </button>

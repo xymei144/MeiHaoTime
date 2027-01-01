@@ -9,6 +9,7 @@ namespace MeiHaoTime;
 public sealed class MainForm : Form
 {
     private readonly StoragePaths _paths;
+    private readonly ProxyCoreManager _proxyCore;
     private readonly LocalMediaProxy _proxy;
     private readonly MpvHost _mpv;
     private readonly Panel _mpvPanel;
@@ -22,6 +23,19 @@ public sealed class MainForm : Form
     private FormWindowState _prePipWindowState = FormWindowState.Normal;
     private Rectangle _prePipBounds;
     private Size _prePipMinSize;
+    private NotifyIcon? _trayIcon;
+    private bool _forceExit;
+    private FormWindowState _preTrayWindowState = FormWindowState.Normal;
+    private WebView2? _webSourceView;
+    private CoreWebView2Environment? _webSourceEnv;
+    private string? _webSourceProxy;
+    private int _webBlockedAds;
+    private string _webLastSniffed = "";
+    private int _webSessionGen = 0;
+    private bool _webShouldBeVisible = false;
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     public bool IsFullscreen { get; private set; }
     public bool IsMiniPip { get; private set; }
@@ -57,6 +71,7 @@ public sealed class MainForm : Form
     private const uint SWP_FRAMECHANGED = 0x0020;
     private const uint SWP_NOCOPYBITS = 0x0100;
     private const uint SWP_NOOWNERZORDER = 0x0200;
+    private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_SHOWWINDOW = 0x0040;
 
     private const int WM_GETMINMAXINFO = 0x0024;
@@ -126,7 +141,8 @@ public sealed class MainForm : Form
     public MainForm()
     {
         _paths = new StoragePaths();
-        _proxy = new LocalMediaProxy(_paths);
+        _proxyCore = new ProxyCoreManager(_paths);
+        _proxy = new LocalMediaProxy(_paths, _proxyCore);
         _proxy.Start();
         _mpv = new MpvHost();
 
@@ -178,16 +194,88 @@ public sealed class MainForm : Form
         Controls.Add(_webView);
         _webView.BringToFront();
 
-        _bridge = new HostBridge(this, _webView, _paths, _proxy, _mpv, _mpvPanel);
+        _bridge = new HostBridge(this, _webView, _paths, _proxy, _mpv, _mpvPanel, _proxyCore);
+        InitTrayIcon();
 
         Load += async (_, _) => await InitWebViewAsync();
-        FormClosing += (_, _) => SaveWindowBounds();
+        FormClosing += (_, e) =>
+        {
+            SaveWindowBounds();
+            if (!_forceExit && e.CloseReason == CloseReason.UserClosing && _bridge != null)
+            {
+                e.Cancel = true;
+                _bridge.SendEvent("window.closeRequested", new { });
+            }
+        };
         FormClosed += (_, _) =>
         {
+            if (_trayIcon != null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Dispose();
+                _trayIcon = null;
+            }
             _bridge.Dispose();
             _mpv.Dispose();
             _proxy.Dispose();
+            _proxyCore.Dispose();
         };
+    }
+
+    private void InitTrayIcon()
+    {
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("显示主窗口", null, (_, _) => BringToFrontFromTray());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("退出莓好时光", null, (_, _) => ForceExit());
+
+        _trayIcon = new NotifyIcon
+        {
+            Icon = Icon ?? SystemIcons.Application,
+            Text = "莓好时光",
+            ContextMenuStrip = menu,
+            Visible = true
+        };
+        _trayIcon.DoubleClick += (_, _) => BringToFrontFromTray();
+        _trayIcon.MouseClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left)
+                BringToFrontFromTray();
+        };
+    }
+
+    public void HideToTray()
+    {
+        if (WindowState != FormWindowState.Minimized)
+            _preTrayWindowState = WindowState;
+        Hide();
+    }
+
+    public void BringToFrontFromTray()
+    {
+        if (!Visible)
+            Show();
+        if (WindowState == FormWindowState.Minimized)
+            WindowState = _preTrayWindowState == FormWindowState.Minimized ? FormWindowState.Normal : _preTrayWindowState;
+        Activate();
+        BringToFront();
+        if (!IsMiniPip)
+        {
+            TopMost = true;
+            TopMost = false;
+        }
+        SetForegroundWindow(Handle);
+        PerformLayout();
+        if (_webShouldBeVisible && _webSourceView != null)
+            _webSourceView.Focus();
+        else
+            _webView.Focus();
+    }
+
+    public void ForceExit()
+    {
+        _forceExit = true;
+        Close();
     }
 
     private (int defW, int defH, Rectangle wa) GetDefaultBounds(Screen? screen = null)
@@ -404,14 +492,14 @@ public sealed class MainForm : Form
             if (WindowState == FormWindowState.Maximized)
                 WindowState = FormWindowState.Normal;
             var clean = GetCleanNormalBounds();
-            SetWindowPos(Handle, HWND_TOP, clean.Left, clean.Top, clean.Width, clean.Height, SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+            SetWindowPos(Handle, HWND_TOP, clean.Left, clean.Top, clean.Width, clean.Height, SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
             return false;
         }
         if (WindowState == FormWindowState.Maximized)
         {
             WindowState = FormWindowState.Normal;
             var clean = GetCleanNormalBounds();
-            SetWindowPos(Handle, HWND_TOP, clean.Left, clean.Top, clean.Width, clean.Height, SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+            SetWindowPos(Handle, HWND_TOP, clean.Left, clean.Top, clean.Width, clean.Height, SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
             return false;
         }
 
@@ -743,6 +831,296 @@ public sealed class MainForm : Form
             if (top) { m.Result = (IntPtr)HTTOP; return; }
             if (bottom) { m.Result = (IntPtr)HTBOTTOM; return; }
         }
+        if (m.Msg == 0x020C) // WM_XBUTTONUP
+        {
+            int xbtn = (int)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+            if (xbtn == 1) _webView?.CoreWebView2?.ExecuteScriptAsync("window.__mhtNavBack?.()");
+            else if (xbtn == 2) _webView?.CoreWebView2?.ExecuteScriptAsync("window.__mhtNavForward?.()");
+            m.Result = (IntPtr)1;
+            return;
+        }
+        if (m.Msg == 0x0319) // WM_APPCOMMAND
+        {
+            int cmd = (int)((m.LParam.ToInt64() >> 16) & 0xFFF);
+            if (cmd == 1) // APPCOMMAND_BROWSER_BACKWARD
+            {
+                _webView?.CoreWebView2?.ExecuteScriptAsync("window.__mhtNavBack?.()");
+                m.Result = (IntPtr)1;
+                return;
+            }
+            if (cmd == 2) // APPCOMMAND_BROWSER_FORWARD
+            {
+                _webView?.CoreWebView2?.ExecuteScriptAsync("window.__mhtNavForward?.()");
+                m.Result = (IntPtr)1;
+                return;
+            }
+        }
         base.WndProc(ref m);
+    }
+
+    public async Task<object> AttachWebSourceAsync(string url, Rectangle bounds, string? proxyUrl, Action<string, object?> emitEvent)
+    {
+        if (InvokeRequired)
+        {
+            return await (Task<object>)Invoke(() => AttachWebSourceAsync(url, bounds, proxyUrl, emitEvent));
+        }
+
+        int myGen = ++_webSessionGen;
+        _webShouldBeVisible = true;
+
+        var normalizedProxy = string.Equals(proxyUrl, "__DIRECT__", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(proxyUrl)
+            ? null
+            : proxyUrl.Trim();
+
+        if (_webSourceView != null && !string.Equals(_webSourceProxy, normalizedProxy, StringComparison.OrdinalIgnoreCase))
+        {
+            try { Controls.Remove(_webSourceView); _webSourceView.Dispose(); } catch { }
+            _webSourceView = null;
+            _webSourceEnv = null;
+        }
+
+        if (_webSourceView == null)
+        {
+            _webSourceProxy = normalizedProxy;
+            _webBlockedAds = 0;
+            _webLastSniffed = "";
+            var profileFolder = string.IsNullOrWhiteSpace(normalizedProxy) ? "web_browser_direct" : "web_browser_proxy";
+            var userDir = Path.Combine(_paths.WebViewUserData, profileFolder);
+            Directory.CreateDirectory(userDir);
+            const string args = "--autoplay-policy=no-user-gesture-required";
+            var fullArgs = string.IsNullOrWhiteSpace(normalizedProxy) ? args : $"--proxy-server={normalizedProxy} {args}";
+            var opts = new CoreWebView2EnvironmentOptions(fullArgs);
+            _webSourceEnv = await CoreWebView2Environment.CreateAsync(null, userDir, opts);
+            if (myGen != _webSessionGen || !_webShouldBeVisible)
+                return new { ok = false, cancelled = true };
+
+            var wv = new WebView2
+            {
+                Bounds = bounds,
+                DefaultBackgroundColor = Color.FromArgb(12, 14, 20),
+                Visible = false
+            };
+            Controls.Add(wv);
+            await wv.EnsureCoreWebView2Async(_webSourceEnv);
+
+            var core = wv.CoreWebView2;
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+
+            void EmitState(bool loading)
+            {
+                try
+                {
+                    if (!_webShouldBeVisible) return;
+                    var src = core.Source ?? "";
+                    if (string.IsNullOrWhiteSpace(src) || src.StartsWith("about:blank", StringComparison.OrdinalIgnoreCase)) return;
+                    emitEvent("webView.state", new
+                    {
+                        url = src,
+                        title = core.DocumentTitle ?? "",
+                        canGoBack = core.CanGoBack,
+                        canGoForward = core.CanGoForward,
+                        loading,
+                        blockedAds = _webBlockedAds
+                    });
+                }
+                catch { }
+            }
+
+            core.NavigationStarting += (_, navArgs) =>
+            {
+                try
+                {
+                    var navUri = navArgs.Uri ?? "";
+                    if (!string.IsNullOrWhiteSpace(navUri) && !navUri.StartsWith("about:blank", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var curBase = (core.Source ?? "").Split('#')[0];
+                        var nextBase = navUri.Split('#')[0];
+                        if (!string.Equals(curBase, nextBase, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _webLastSniffed = "";
+                        }
+                    }
+                }
+                catch { }
+                EmitState(true);
+            };
+            core.NavigationCompleted += (_, _) => EmitState(false);
+            core.SourceChanged += (_, _) => EmitState(false);
+            core.DocumentTitleChanged += (_, _) => EmitState(false);
+            core.ContainsFullScreenElementChanged += (_, _) =>
+            {
+                try { SetFullscreen(core.ContainsFullScreenElement); } catch { }
+            };
+
+            core.NewWindowRequested += (_, e) =>
+            {
+                e.Handled = true;
+                try
+                {
+                    var curHost = Uri.TryCreate(core.Source ?? "", UriKind.Absolute, out var cu) ? cu.Host : "";
+                    var tgtHost = Uri.TryCreate(e.Uri ?? "", UriKind.Absolute, out var tu) ? tu.Host : "";
+                    if (!string.IsNullOrEmpty(curHost) && string.Equals(curHost, tgtHost, StringComparison.OrdinalIgnoreCase))
+                    {
+                        core.Navigate(e.Uri);
+                    }
+                    else
+                    {
+                        _webBlockedAds++;
+                        EmitState(false);
+                    }
+                }
+                catch { }
+            };
+
+            core.WebResourceResponseReceived += (_, respArgs) =>
+            {
+                try
+                {
+                    var status = respArgs.Response.StatusCode;
+                    if (status < 200 || status >= 300) return;
+
+                    var rUrl = respArgs.Request.Uri ?? "";
+                    if (string.IsNullOrWhiteSpace(rUrl) || rUrl.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return;
+
+                    var cleanUrl = rUrl.Split('?')[0].Split('#')[0].ToLowerInvariant();
+                    if (System.Text.RegularExpressions.Regex.IsMatch(
+                        cleanUrl,
+                        @"\.(ts|m4s|aac|vtt|srt|key|js|css|png|jpe?g|webp|gif|svg|ico|woff2?|wasm|html?|json)$"))
+                    {
+                        return;
+                    }
+
+                    var ctype = respArgs.Response.Headers.Contains("Content-Type") ? respArgs.Response.Headers.GetHeader("Content-Type") : "";
+                    if (ctype.Contains("mp2t", StringComparison.OrdinalIgnoreCase)) return;
+
+                    long.TryParse(respArgs.Response.Headers.Contains("Content-Length") ? respArgs.Response.Headers.GetHeader("Content-Length") : "0", out var clen);
+
+                    bool isManifest = ctype.Contains("mpegurl", StringComparison.OrdinalIgnoreCase)
+                        || ctype.Contains("dash+xml", StringComparison.OrdinalIgnoreCase)
+                        || cleanUrl.EndsWith(".m3u8")
+                        || cleanUrl.EndsWith(".mpd")
+                        || rUrl.Contains(".m3u8?", StringComparison.OrdinalIgnoreCase)
+                        || rUrl.Contains(".mpd?", StringComparison.OrdinalIgnoreCase);
+
+                    bool isDirectVideo = (ctype.StartsWith("video/", StringComparison.OrdinalIgnoreCase) && !ctype.Contains("mp2t", StringComparison.OrdinalIgnoreCase))
+                        || cleanUrl.EndsWith(".mp4")
+                        || cleanUrl.EndsWith(".flv")
+                        || cleanUrl.EndsWith(".mkv")
+                        || cleanUrl.EndsWith(".webm")
+                        || (ctype.Contains("octet-stream", StringComparison.OrdinalIgnoreCase) && clen >= 2_000_000);
+
+                    if (!isManifest && !isDirectVideo) return;
+
+                    var prevClean = (_webLastSniffed ?? "").Split('?')[0].Split('#')[0].ToLowerInvariant();
+                    bool prevIsManifest = prevClean.EndsWith(".m3u8") || prevClean.EndsWith(".mpd");
+                    if (prevIsManifest && !isManifest) return;
+                    if (string.Equals(_webLastSniffed, rUrl, StringComparison.OrdinalIgnoreCase)) return;
+
+                    _webLastSniffed = rUrl;
+                    var reqHdrs = respArgs.Request.Headers;
+                    var hdrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    var refVal = reqHdrs.Contains("Referer") ? reqHdrs.GetHeader("Referer") : (core.Source ?? url);
+                    if (!string.IsNullOrWhiteSpace(refVal)) hdrs["Referer"] = refVal;
+                    if (reqHdrs.Contains("User-Agent"))
+                    {
+                        var ua = reqHdrs.GetHeader("User-Agent");
+                        if (!string.IsNullOrWhiteSpace(ua)) hdrs["User-Agent"] = ua;
+                    }
+                    if (reqHdrs.Contains("Origin"))
+                    {
+                        var origin = reqHdrs.GetHeader("Origin");
+                        if (!string.IsNullOrWhiteSpace(origin)) hdrs["Origin"] = origin;
+                    }
+                    if (reqHdrs.Contains("Cookie"))
+                    {
+                        var cookie = reqHdrs.GetHeader("Cookie");
+                        if (!string.IsNullOrWhiteSpace(cookie)) hdrs["Cookie"] = cookie;
+                    }
+
+                    emitEvent("webView.sniffed", new { url = rUrl, headers = hdrs, isManifest });
+                }
+                catch { }
+            };
+
+            _webSourceView = wv;
+            if (myGen != _webSessionGen || !_webShouldBeVisible)
+            {
+                wv.Visible = false;
+                wv.SendToBack();
+                return new { ok = false, cancelled = true };
+            }
+            wv.Visible = true;
+            wv.BringToFront();
+        }
+        else
+        {
+            if (myGen != _webSessionGen || !_webShouldBeVisible)
+            {
+                _webSourceView.Visible = false;
+                _webSourceView.SendToBack();
+                return new { ok = false, cancelled = true };
+            }
+            _webSourceView.Bounds = bounds;
+            _webSourceView.Visible = true;
+            _webSourceView.BringToFront();
+        }
+
+        if (!string.IsNullOrWhiteSpace(url) && Uri.TryCreate(url, UriKind.Absolute, out _))
+        {
+            var cur = _webSourceView.CoreWebView2?.Source ?? "";
+            if (!string.Equals(cur, url, StringComparison.OrdinalIgnoreCase))
+            {
+                _webLastSniffed = "";
+                _webSourceView.CoreWebView2?.Navigate(url);
+            }
+        }
+        return new { ok = true };
+    }
+
+    public object ResizeWebSource(Rectangle bounds)
+    {
+        if (_webSourceView != null && _webShouldBeVisible)
+        {
+            _webSourceView.Bounds = bounds;
+        }
+        return new { ok = true };
+    }
+
+    public object HideWebSource(bool stopMedia = false)
+    {
+        _webSessionGen++;
+        _webShouldBeVisible = false;
+        if (_webSourceView != null)
+        {
+            _webSourceView.Visible = false;
+            _webSourceView.SendToBack();
+            if (stopMedia)
+            {
+                _webLastSniffed = "";
+                try { _webSourceView.CoreWebView2?.Navigate("about:blank"); } catch { }
+            }
+        }
+        return new { ok = true };
+    }
+
+    public object WebSourceGoBack()
+    {
+        if (_webSourceView?.CoreWebView2?.CanGoBack == true) _webSourceView.CoreWebView2.GoBack();
+        return new { ok = true };
+    }
+
+    public object WebSourceGoForward()
+    {
+        if (_webSourceView?.CoreWebView2?.CanGoForward == true) _webSourceView.CoreWebView2.GoForward();
+        return new { ok = true };
+    }
+
+    public object WebSourceReload()
+    {
+        _webSourceView?.CoreWebView2?.Reload();
+        return new { ok = true };
     }
 }
